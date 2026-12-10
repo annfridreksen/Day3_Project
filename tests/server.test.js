@@ -57,6 +57,8 @@ test('status: деморежим виден, ключ и сведения о с�
   assert.equal(status, 200);
   assert.equal(data.stub, true);
   assert.equal(data.ok, true);
+  assert.equal(data.version, '0.4.1');
+  assert.equal(data.apiVersion, 2);
   assert.ok(!Object.hasOwn(data, 'apiKey'));
   assert.ok(!Object.hasOwn(data, 'sessions'));
 });
@@ -114,13 +116,31 @@ test('студенты с одинаковыми ФИО не видят чужи
   assert.equal((await request('/api/knowledge?sessionId=' + a.id)).data.count, 1);
   assert.equal((await request('/api/knowledge?sessionId=' + b.id)).data.count, 0);
   for (const endpoint of ['/api/knowledge', '/api/results', '/api/journal']) {
-    assert.equal((await request(endpoint)).status, 400, endpoint);
+    assert.equal((await request(endpoint)).status, 409, endpoint);
   }
   assert.equal((await request('/api/sessions')).status, 404);
   const bypass = await request('/api/lab/restore', { sessionId: b.id, student: a.studentName, manualFixed: true, manual });
   assert.equal(bypass.status, 409);
   const journal = (await request('/api/journal?sessionId=' + b.id)).data.items;
   assert.ok(journal.every((entry) => entry.event !== 'calculation'));
+});
+
+test('старый интерфейс без sessionId получает инструкцию начала занятия, некорректный ID — 400', async () => {
+  const filesBefore = fs.readdirSync(path.join(scratch, 'sessions')).sort();
+  for (const endpoint of ['/api/knowledge', '/api/results', '/api/journal', '/api/journal/export?student=' + encodeURIComponent('Старое ФИО')]) {
+    const result = await request(endpoint);
+    assert.equal(result.status, 409, endpoint);
+    assert.match(result.data.error, /Начать работу/);
+    assert.match(result.data.error, /Ctrl\+F5/);
+  }
+  for (const endpoint of ['/api/knowledge', '/api/results', '/api/journal', '/api/lab/restore', '/api/lab/report']) {
+    const result = await request(endpoint, { student: 'Старое ФИО', group: 'ИУ4', manualFixed: true });
+    assert.equal(result.status, 409, endpoint);
+    assert.match(result.data.error, /Начать работу/);
+  }
+  assert.equal((await request('/api/knowledge?sessionId=not-a-uuid')).status, 400);
+  assert.equal((await request('/api/lab/restore', { sessionId: 0 })).status, 400);
+  assert.deepEqual(fs.readdirSync(path.join(scratch, 'sessions')).sort(), filesBefore, 'без UUID новая сессия не создаётся по ФИО');
 });
 
 test('материал без источника не сохраняется; неполный ручной ввод остаётся черновиком', async () => {

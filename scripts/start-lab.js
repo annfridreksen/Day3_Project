@@ -6,6 +6,7 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 
 const ROOT = path.resolve(__dirname, '..');
+const VERSION = require('../package.json').version;
 
 function openBrowser(url) {
   let command;
@@ -56,8 +57,9 @@ function main() {
   const server = createServer();
   server.once('error', (error) => {
     if (error.code === 'EADDRINUSE') {
-      console.error('Порт ' + port + ' уже занят. Если лаборант открыт, используйте его окно и адрес.');
-      console.error('Иначе преподаватель может выбрать другой PORT в .env и повторить запуск.');
+      console.error('Порт ' + port + ' уже занят. Новый сервер этой версии не запущен.');
+      console.error('После обновления проекта остановите прежнее окно лабораторной через Ctrl+C и повторите запуск.');
+      console.error('Затем обновите страницу через Ctrl+F5. Не завершайте процессы других приложений.');
     } else if (error.code === 'EACCES') {
       console.error('Нет доступа к выбранному порту. Укажите другой PORT в .env.');
     } else {
@@ -66,7 +68,8 @@ function main() {
     process.exitCode = 1;
   });
   server.listen(port, host, () => {
-    console.log('\nИнтеллектуальный лаборант запущен.');
+    console.log('\nИнтеллектуальный лаборант ' + VERSION + ' запущен.');
+    console.log('Папка проекта: ' + ROOT);
     console.log('Откройте: ' + url);
     console.log('Оставьте это окно открытым. Остановка: Ctrl+C.');
     console.log('');
