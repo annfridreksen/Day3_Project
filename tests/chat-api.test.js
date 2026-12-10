@@ -62,7 +62,8 @@ test('OpenAI-совместимый протокол, server-to-server ключ 
   assert.equal(lastRequest.headers.authorization, 'Bearer ' + SECRET);
   assert.equal(lastRequest.body.model, 'test-model');
   assert.equal(lastRequest.body.temperature, 0.3);
-  assert.equal(lastRequest.body.max_tokens, 600);
+  // Бюджет должен покрывать и «рассуждение» reasoning-модели, и сам ответ.
+  assert.equal(lastRequest.body.max_tokens, 2000);
   const system = lastRequest.body.messages[0].content;
   assert.match(system, /учебный лаборант|Ты — лаборант/);
   assert.match(system, /база знаний/i);
@@ -142,6 +143,39 @@ test('повторяется только transient ошибка и не бол�
     await assert.rejects(callModel([], cfg));
     assert.equal(calls, 1, 'не должно быть повтора для ' + status + '/' + finish);
   }
+});
+
+test('ответ reasoning-модели берётся из content, а скрытое рассуждение не попадает в ответ', async () => {
+  const cfg = makeConfig({ apiKey: SECRET, stub: false, fetchImpl: async () => new Response(JSON.stringify({
+    model: 'reasoner',
+    choices: [{ message: { role: 'assistant', content: 'Главный лепесток — область вокруг максимума.',
+      reasoning_content: 'СЕКРЕТНОЕ_РАССУЖДЕНИЕ' }, finish_reason: 'stop' }],
+  }), { status: 200 }) });
+  assert.equal(cfg.maxTokens, 2000);
+  const result = await callModel([], cfg);
+  assert.equal(result.answer, 'Главный лепесток — область вокруг максимума.');
+  assert.ok(!result.answer.includes('СЕКРЕТНОЕ_РАССУЖДЕНИЕ'));
+});
+
+test('пустой content при reasoning-обрыве даёт честную ошибку, а не пустой ответ', async () => {
+  // Именно так вело себя реальное подключение при max_tokens=600: весь бюджет
+  // уходил в рассуждение, content приходил пустым с finish_reason=length.
+  const cfg = makeConfig({ apiKey: SECRET, stub: false, maxRetries: 0, fetchImpl: async () => new Response(JSON.stringify({
+    model: 'reasoner',
+    choices: [{ message: { role: 'assistant', content: '', reasoning_content: 'длинное рассуждение' },
+      finish_reason: 'length' }],
+  }), { status: 200 }) });
+  await assert.rejects(callModel([], cfg), /оборван по лимиту длины/);
+});
+
+test('LAB_MAX_TOKENS проверяется и передаётся в запрос модели', async (t) => {
+  const { request } = await appFor(t, { maxTokens: 3000 });
+  const reply = await request('/api/chat', { mode: 'theory', question: 'Что такое главный лепесток?' });
+  assert.equal(reply.status, 200);
+  assert.equal(lastRequest.body.max_tokens, 3000);
+  assert.equal(makeConfig({ apiKey: SECRET, stub: false }).maxTokens, 2000);
+  assert.throws(() => makeConfig({ apiKey: SECRET, maxTokens: 10 }), /LAB_MAX_TOKENS/);
+  assert.throws(() => makeConfig({ apiKey: SECRET, maxTokens: 999999 }), /LAB_MAX_TOKENS/);
 });
 
 test('общий deadline включает зависшее тело ответа и оба transient запроса', async () => {

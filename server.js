@@ -80,6 +80,11 @@ const API_KEY = process.env.TRAINING_API_KEY || ENV.TRAINING_API_KEY || '';
 // По умолчанию реальный вызов включён; LAB_STUB=true принудительно оставляет деморежим.
 const FORCE_STUB = toBool(process.env.LAB_STUB !== undefined ? process.env.LAB_STUB : ENV.LAB_STUB, false);
 const TIMEOUT_MS = Number(process.env.LAB_TIMEOUT_MS || ENV.LAB_TIMEOUT_MS || 30000);
+// Бюджет ответа модели. Модели с «рассуждением» (reasoning) тратят часть бюджета
+// на скрытое reasoning_content, поэтому прежних 600 токенов не хватало: content
+// приходил пустым, а finish_reason был length. 2000 покрывают и рассуждение, и ответ;
+// при необходимости значение задаётся переменной LAB_MAX_TOKENS в .env.
+const MAX_TOKENS = Number(process.env.LAB_MAX_TOKENS || ENV.LAB_MAX_TOKENS || 2000);
 
 // Конфигурация вызова модели. Тесты могут подставить свой baseUrl/fetch:
 // реальный ключ при этом не нужен.
@@ -96,6 +101,10 @@ function makeConfig(options = {}) {
   if (!Number.isFinite(timeoutMs) || timeoutMs <= 0 || timeoutMs > 180000) {
     throw new Error('LAB_TIMEOUT_MS должен быть больше 0 и не больше 180000');
   }
+  const maxTokens = Number(options.maxTokens ?? MAX_TOKENS);
+  if (!Number.isInteger(maxTokens) || maxTokens < 100 || maxTokens > 32000) {
+    throw new Error('LAB_MAX_TOKENS должен быть целым числом от 100 до 32000');
+  }
   return {
     baseUrl,
     model: String(options.model || MODEL),
@@ -107,6 +116,7 @@ function makeConfig(options = {}) {
     stub: forceStub || (!apiKey && !localEndpoint),
     stubForced: forceStub,
     timeoutMs,
+    maxTokens,
     maxRetries: options.maxRetries === 0 ? 0 : 1,
     fetchImpl: options.fetchImpl || ((...args) => globalThis.fetch(...args)),
   };
@@ -859,7 +869,7 @@ async function callModel(messages, cfg) {
           'Content-Type': 'application/json',
           ...(cfg.apiKey ? { Authorization: 'Bearer ' + cfg.apiKey } : {}),
         },
-        body: JSON.stringify({ model: cfg.model, messages, temperature: 0.3, max_tokens: 600 }),
+        body: JSON.stringify({ model: cfg.model, messages, temperature: 0.3, max_tokens: cfg.maxTokens }),
         signal: controller.signal,
       });
     } catch (error) {
