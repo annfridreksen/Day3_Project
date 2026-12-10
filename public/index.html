@@ -3,78 +3,28 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Интеллектуальный лаборант</title>
+  <meta name="theme-color" content="#176d61">
+  <title>Антенная лаборатория · Интеллектуальный лаборант</title>
   <link rel="stylesheet" href="/styles.css">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23176d61'/%3E%3Cpath d='M32 47V28M23 47h18M21 19a16 16 0 0 0 22 0M16 12a25 25 0 0 0 32 0' fill='none' stroke='white' stroke-width='4'/%3E%3Ccircle cx='32' cy='24' r='4' fill='white'/%3E%3C/svg%3E">
 </head>
 <body>
-  <header class="top">
-    <div>
-      <h1>Интеллектуальный лаборант</h1>
-      <p class="sub">Восстановление диаграммы направленности антенны по неполным данным. Маршрут: разобраться → выполнить → сохранить результат.</p>
-    </div>
-    <details class="tech">
-      <summary>Техническая информация</summary>
-      <div class="badges">
-        <span class="badge" id="badge-model">модель: загрузка…</span>
-        <span class="badge" id="badge-stub">режим: загрузка…</span>
-        <span class="badge" id="badge-key">ключ: загрузка…</span>
-      </div>
-    </details>
+  <a class="skip-link" href="#workspace">К содержанию лабораторной</a>
+  <header class="app-header">
+    <a class="brand" href="/" aria-label="Антенная лаборатория — главная"><span class="brand-icon" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M16 25V14M11 25h10M9 10a10 10 0 0 0 14 0M5 5a16 16 0 0 0 22 0"/><circle cx="16" cy="12" r="2"/></svg></span><span><strong>Антенная лаборатория</strong><small>Перспективные информационные технологии</small></span></a>
+    <div class="header-actions"><span class="session-pill" id="session-label">Лабораторная № 1</span><button class="text-button" id="new-session" hidden>Новая работа</button></div>
   </header>
-
-  <main class="layout">
-    <nav class="nav" aria-label="Учебные разделы">
-      <p class="nav-title">1. Разобраться</p>
-      <button class="nav-btn is-active" data-section="theory">Теория и учебник</button>
-      <button class="nav-btn" data-section="assignment">Задание</button>
-      <p class="nav-title">2. Выполнить</p>
-      <button class="nav-btn" data-section="help">Помощь в решении</button>
-      <button class="nav-btn" data-section="check">Проверка расчёта</button>
-      <p class="nav-title">3. Сохранить результат</p>
-      <button class="nav-btn" data-section="knowledge">Дополнение знаний</button>
-      <button class="nav-btn" data-section="results">Результаты и отчёт</button>
-
-      <div class="student">
-        <p class="nav-title">Сдающий</p>
-        <label>Фамилия и имя<input id="student-name" type="text" placeholder="Иванов Иван"></label>
-        <label>Группа<input id="student-group" type="text" placeholder="ИУ4-41Б"></label>
-      </div>
-    </nav>
-
-    <section class="content" id="content" aria-live="polite">
-      <p class="hint">Загрузка раздела…</p>
-    </section>
-
-    <aside class="chat" aria-label="Диалог с лаборантом">
-      <h2>Помощник рядом</h2>
-      <div class="row quick">
-        <button id="chat-simple" class="ghost">Объясни проще</button>
-        <button id="chat-find" class="ghost">Найти тему</button>
-      </div>
-      <label class="chat-mode">Режим
-        <select id="chat-mode">
-          <option value="theory">Теория</option>
-          <option value="task">Задание</option>
-          <option value="help">Помощь в решении</option>
-          <option value="review">Проверка обоснования</option>
-          <option value="free">Свободный вопрос</option>
-        </select>
-      </label>
-      <div class="chat-log" id="chat-log"></div>
-      <textarea id="chat-input" rows="3" placeholder="Ваш вопрос (Ctrl+Enter — отправить)"></textarea>
-      <div class="row">
-        <button id="chat-send">Отправить</button>
-        <button id="chat-save" class="ghost">Сохранить результат</button>
-      </div>
-      <p class="hint" id="chat-note">Проверка состояния диалога…</p>
-    </aside>
+  <main class="app-shell" id="workspace">
+    <section class="page-heading"><div><p class="eyebrow">ЛАБОРАТОРНАЯ № 1 · 90 МИНУТ</p><h1>Восстановление диаграммы направленности</h1><p class="lead">Разберитесь, как направление связано с мощностью. Восстановите пропущенные значения и объясните результат.</p></div><div class="save-state" id="save-state" role="status">Начните с теории</div></section>
+    <section class="identity-card" id="identity-card" aria-labelledby="identity-title"><div><h2 id="identity-title">Как к вам обращаться?</h2><p>ФИО и дата занятия появятся в вашем отчёте.</p></div><form id="identity-form"><label>ФИО<input id="student-name" name="studentName" autocomplete="name" maxlength="120" placeholder="Иванов Иван Иванович" required></label><label class="group-field">Группа <span class="optional">необязательно</span><input id="student-group" name="group" maxlength="60" placeholder="ИС-41"></label><button class="primary" type="submit" id="start-session">Начать работу <span aria-hidden="true">→</span></button></form><button class="text-button import-button" id="import-session">Продолжить из файла сессии</button><input id="import-file" type="file" accept="application/json,.json" hidden><p id="identity-error" class="field-error" role="alert" hidden></p></section>
+    <nav class="steps" aria-label="Шаги лабораторной"><button class="step is-active" data-step="learn" aria-current="step"><span class="step-number">1</span><span><strong>Разобраться</strong><small>Теория и учебник</small></span></button><button class="step" data-step="solve"><span class="step-number">2</span><span><strong>Выполнить</strong><small>Ваш расчёт и проверка</small></span></button><button class="step" data-step="report"><span class="step-number">3</span><span><strong>Сохранить</strong><small>Вывод и файл сессии</small></span></button></nav>
+    <div class="workspace-grid"><section class="learning-panel" id="content" aria-label="Учебный материал"><p class="empty-state">Загружаем лабораторную…</p></section>
+      <aside class="assistant-panel" aria-labelledby="assistant-title"><div class="assistant-header"><span class="assistant-avatar" aria-hidden="true">✦</span><div><h2 id="assistant-title">Помощник по лабораторной</h2><p id="assistant-state">Проверяем подключение…</p></div><span class="status-dot" id="status-dot" aria-hidden="true"></span></div><div class="assistant-intro"><p>Можно спросить простыми словами. Помощник объяснит тему и покажет, где прочитать подробнее.</p><div class="quick-questions"><button class="question-chip" data-question="Объясните простыми словами, что такое главный лепесток диаграммы направленности.">Главный лепесток</button><button class="question-chip" data-question="От какой оси отсчитывается угол в нашей лабораторной и что означают отрицательные углы?">Система координат</button><button class="question-chip" data-question="Что такое антенный множитель и чем он отличается от диаграммы одного элемента?">Антенный множитель</button></div></div><div class="chat-log" id="chat-log" role="log" aria-label="История диалога" aria-live="polite"></div><form class="chat-compose" id="chat-form"><label class="sr-only" for="chat-input">Вопрос помощнику</label><textarea id="chat-input" rows="3" maxlength="4000" placeholder="Что вам пока непонятно?" aria-describedby="chat-shortcut"></textarea><div class="compose-bottom"><span id="chat-shortcut">Ctrl + Enter — отправить</span><button class="primary send-button" id="chat-send" type="submit">Спросить <span aria-hidden="true">↑</span></button></div><p class="field-error" id="chat-error" role="alert" hidden></p></form><p class="assistant-footnote">Объяснения помощника нужно проверять. Оценку выставляет преподаватель.</p></aside>
+    </div>
+    <footer class="app-footer"><span>Учебная модель одного сечения ДН · синтетические данные</span><button class="text-button" id="open-help">Как работать и сохранить результат</button></footer>
   </main>
-
-  <footer class="foot">
-    Учебная модель одного сечения диаграммы направленности. Данные синтетические: это не восстановление реальной пространственной ДН.
-    Контрольные значения закрыты и не передаются ни интерфейсу, ни лаборанту до вашего самостоятельного решения.
-  </footer>
-
-  <script src="/app.js"></script>
+  <dialog id="material-dialog" aria-labelledby="material-title"><div class="dialog-header"><h2 id="material-title">Учебный материал</h2><button class="icon-button" id="close-dialog" aria-label="Закрыть материал">×</button></div><div id="material-body" class="document-body"></div></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="/app.js" defer></script>
 </body>
 </html>

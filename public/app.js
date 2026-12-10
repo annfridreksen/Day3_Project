@@ -1,760 +1,312 @@
 'use strict';
-/*
- * Интерфейс «Интеллектуального лаборанта» (шаг 2).
- * Только встроенные средства браузера: без фреймворков и сборки.
- * Ключ API сюда не попадает: интерфейс получает лишь признак apiConfigured.
- */
 
-const state = {
-  section: 'theory',
-  messages: [],
-  manual: { a1: '', v1: '', a2: '', v2: '', justification: '' },
-  manualFixed: false,
-};
+// В браузере сохраняется только идентификатор занятия. Ключ модели остаётся на сервере.
+const SESSION_KEY = 'antenna-lab.session.v2';
+const state = { step: 'learn', topic: 'pattern', topics: [], book: null, lab: null, status: null, session: null, sending: false, operation: false, saveJobs: 0, saveTimer: null, savePromise: Promise.resolve(), draft: {}, pending: {}, toastTimer: null };
+const $ = (s) => document.querySelector(s);
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const number = (v, digits = 4) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v).toLocaleString('ru-RU', {maximumFractionDigits: digits}) : '—';
+const localDate = (d) => d ? new Date(d).toLocaleString('ru-RU', {dateStyle:'long', timeStyle:'short', timeZone: state.session?.timezone || Intl.DateTimeFormat().resolvedOptions().timeZone}) : '—';
+const titleById = (id) => state.topics.find((t) => t.id === id)?.title || 'Диаграмма направленности';
+const currentTopic = () => state.topics.find((t) => t.id === state.topic) || state.topics[0];
+const post = (body) => ({method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+const patch = (body) => ({...post(body), method:'PATCH'});
 
-const ROUTE = [
-  { n: 1, label: '1. Разобраться', target: 'theory', goal: 'Понять задачу, физический смысл и метод.' },
-  { n: 2, label: '2. Выполнить', target: 'check', goal: 'Сделать расчёт и сравнить с эталоном.' },
-  { n: 3, label: '3. Сохранить результат', target: 'results', goal: 'Сохранить работу и скачать отчёт.' },
-];
-const SECTION_STEP = { theory: 1, assignment: 1, help: 2, check: 2, knowledge: 3, results: 3 };
-const SECTION_NEXT = {
-  theory: 'Дальше: раздел «Задание».',
-  assignment: 'Дальше: «Помощь в решении» или «Проверка расчёта».',
-  help: 'Дальше: «Проверка расчёта».',
-  check: 'Дальше: «Результаты и отчёт».',
-  knowledge: 'Дальше: «Результаты и отчёт».',
-  results: 'Финал: скачайте отчёт.',
-};
-
-function renderRoute(name) {
-  const active = SECTION_STEP[name] || 1;
-  const info = ROUTE[active - 1];
-  const steps = ROUTE.map((r) => '<button class="route-step' + (r.n === active ? ' is-active' : '') + '" data-go="' + r.target + '">' + r.label + '</button>').join('');
-  return '<div class="route">' + steps + '<div class="route-info"><b>Цель:</b> ' + info.goal + ' <b>Сейчас:</b> работа в этом разделе. ' + (SECTION_NEXT[name] || '') + '</div></div>';
+function remember(id) { try { if (id) localStorage.setItem(SESSION_KEY, id); else localStorage.removeItem(SESSION_KEY); } catch { /* в приватном режиме можно продолжать в текущей вкладке */ } }
+function remembered() { try { return localStorage.getItem(SESSION_KEY); } catch { return null; } }
+function safeUrl(value) {
+  try { const u = new URL(value, location.origin); return ['http:','https:'].includes(u.protocol) ? u.href : '#'; } catch { return '#'; }
 }
-
-const $ = (sel) => document.querySelector(sel);
-const content = () => $('#content');
-
-function esc(s) {
-  return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+function inline(raw) {
+  let s = esc(raw);
+  s = s.replace(/\[([^\]]+)\]\(([^\s)]+)\)/g, (_,label,url) => '<a href="'+esc(safeUrl(url.replace(/&amp;/g,'&')))+'" target="_blank" rel="noopener noreferrer">'+label+'</a>');
+  return s.replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>').replace(/`([^`]+)`/g, '<code>$1</code>');
 }
-
-function inline(s) {
-  return s
-    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
-    .replace(/`(.+?)`/g, '<code>$1</code>')
-    .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
+function markdown(src) {
+  const lines=String(src||'').split(/\r?\n/); let out='', code=false, list='', table=[];
+  const closeList=()=>{if(list){out+='</'+list+'>';list='';}};
+  const closeTable=()=>{if(!table.length)return; const rows=table.filter(l=>!/^\s*\|?\s*:?-{2,}/.test(l)); out+='<div class="data-table-wrap"><table class="data-table">'+rows.map((r,i)=>'<tr>'+r.replace(/^\s*\||\|\s*$/g,'').split('|').map(c=>'<'+(i?'td':'th')+'>'+inline(c.trim())+'</'+(i?'td':'th')+'>').join('')+'</tr>').join('')+'</table></div>';table=[];};
+  for(const line of lines){
+    if(/^\s*```/.test(line)){closeList();closeTable();out+=code?'</pre>':'<pre>';code=!code;continue;}
+    if(code){out+=esc(line)+'\n';continue;}
+    if(/^\s*\|/.test(line)){closeList();table.push(line);continue;} closeTable();
+    const img=line.trim().match(/^!\[([^\]]*)\]\(([^\s)]+)\)$/);
+    if(img){closeList();const url=safeUrl(img[2]);if(url.startsWith(location.origin+'/'))out+='<img src="'+esc(url)+'" alt="'+esc(img[1])+'" loading="lazy">';continue;}
+    const h=line.match(/^(#{1,6})\s+(.+)/); if(h){closeList();const level=Math.min(4,h[1].length+1);out+='<h'+level+'>'+inline(h[2])+'</h'+level+'>';continue;}
+    const li=line.match(/^\s*(?:([-*])\s+|(\d+)\.\s+)(.+)$/);if(li){const wanted=li[2]?'ol':'ul';if(list!==wanted){closeList();out+='<'+wanted+'>';list=wanted;}out+='<li>'+inline(li[3])+'</li>';continue;}closeList();
+    if(/^>\s?/.test(line)){out+='<blockquote>'+inline(line.replace(/^>\s?/,''))+'</blockquote>';continue;}
+    if(line.trim())out+='<p>'+inline(line)+'</p>';
+  }closeList();closeTable();if(code)out+='</pre>';return out;
 }
-
-// Мини-разметка Markdown: заголовки, списки, код, таблицы как монотекст
-function md(src) {
-  const lines = esc(src).split(/\r?\n/);
-  const out = [];
-  let inPre = false;
-  let table = [];
-  const flushTable = () => {
-    if (table.length) {
-      out.push('<pre>' + table.join('\n') + '</pre>');
-      table = [];
-    }
-  };
-  for (const line of lines) {
-    if (line.trim().startsWith('```')) {
-      flushTable();
-      inPre = !inPre;
-      out.push(inPre ? '<pre>' : '</pre>');
-      continue;
-    }
-    if (inPre) {
-      out.push(line);
-      continue;
-    }
-    if (line.trim().startsWith('|')) {
-      table.push(line);
-      continue;
-    }
-    flushTable();
-    const h = line.match(/^(#{1,6})\s+(.*)$/);
-    if (h) {
-      const lvl = Math.min(h[1].length + 1, 4);
-      out.push('<h' + lvl + '>' + inline(h[2]) + '</h' + lvl + '>');
-      continue;
-    }
-    const li = line.match(/^\s*[-*]\s+(.*)$/);
-    if (li) {
-      out.push('<ul><li>' + inline(li[1]) + '</li></ul>');
-      continue;
-    }
-    if (!line.trim()) {
-      out.push('');
-      continue;
-    }
-    out.push('<p>' + inline(line.replace(/^\s+/, '')) + '</p>');
+async function api(url, options={}) {
+  let res;
+  try { res=await fetch(url,options); } catch { throw new Error('Нет связи с приложением. Оставьте окно запуска открытым и повторите действие. Введённые данные сохранены на экране.'); }
+  let data;try{data=await res.json();}catch{throw new Error('Не удалось прочитать ответ приложения. Повторите действие.');}
+  if(!res.ok||data.ok===false){const e=new Error(data.error||'Не удалось выполнить действие.');e.status=res.status;throw e;} return data;
+}
+function toast(text){const el=$('#toast');el.textContent=text;el.hidden=false;clearTimeout(state.toastTimer);state.toastTimer=setTimeout(()=>{el.hidden=true;},5000);}
+function showError(id,message){const el=$(id);if(!el)return;el.textContent=message||'';el.hidden=!message;}
+function setOperation(active){
+  state.operation=active;
+  document.querySelectorAll('#content input,#content textarea').forEach(el=>{el.disabled=active;});
+}
+function renderSaveState(){
+  const s=state.session;if(!s)return;
+  $('#save-state').textContent=state.saveJobs||Object.keys(state.pending).length?'Сохраняем изменения…':s.submittedAt?'Передано ассистенту · '+localDate(s.submittedAt):'Занятие сохраняется автоматически';
+}
+function setSession(s, replace=false) {
+  if(!s)return false;
+  if(state.session&&!replace){
+    if(s.id!==state.session.id)return false;
+    if(Number(s.revision)<Number(state.session.revision))return false;
   }
-  flushTable();
-  if (inPre) out.push('</pre>');
-  return out.join('\n').replace(/<\/ul>\s*<ul>/g, '');
+  state.session=s;remember(s.id);$('#identity-card').hidden=true;$('#new-session').hidden=false;
+  $('#session-label').textContent=s.studentName;$('#session-label').title=s.studentName+(s.group?' · '+s.group:'');
+  renderSaveState();return true;
 }
-
-async function api(path, options) {
-  const res = await fetch(path, options);
-  let data;
-  try {
-    data = await res.json();
-  } catch {
-    throw new Error('Ответ сервера не удалось прочитать как JSON');
+function requireSession(){if(state.session)return true;$('#identity-card').hidden=false;$('#student-name').focus();$('#identity-card').scrollIntoView({behavior:'smooth',block:'center'});showError('#identity-error','Введите ФИО и нажмите «Начать работу». Это нужно для сохранения вашей сессии.');return false;}
+function collectDraft(){
+  for(const name of ['taskStatement','justification','v1','v2','conclusion']){const el=$('#field-'+name);if(el)state.draft[name]=el.value;}
+}
+function draftValue(name,fallback=''){return state.draft[name]!==undefined?state.draft[name]:name==='justification'||name==='v1'||name==='v2'?(state.session?.manual?.[name]??fallback):(state.session?.[name]??fallback);}
+function queueSave(fields){
+  if(!state.session)return;
+  Object.assign(state.pending,fields);
+  clearTimeout(state.saveTimer);$('#save-state').textContent='Сохраняем изменения…';
+  state.saveTimer=setTimeout(()=>{flushSave().catch(()=>{});},650);
+}
+async function flushSave(){
+  clearTimeout(state.saveTimer);if(!state.session)return;
+  const fields={...state.pending};state.pending={};
+  if(!Object.keys(fields).length)return state.savePromise;
+  const id=state.session.id;state.saveJobs+=1;
+  state.savePromise=state.savePromise.catch(()=>{}).then(async()=>{
+    try{const r=await api('/api/sessions/'+encodeURIComponent(id),patch(fields));if(state.session?.id===id)setSession(r.session);}
+    catch(e){if(state.session?.id===id){Object.assign(state.pending,fields,state.pending);$('#save-state').textContent='Изменения ещё не сохранены';}throw e;}
+    finally{state.saveJobs-=1;if(!Object.keys(state.pending).length)renderSaveState();}
+  });return state.savePromise;
+}
+function saveEditable(){collectDraft();queueSave({taskStatement:draftValue('taskStatement'),conclusion:draftValue('conclusion')});}
+async function changeStep(step){
+  collectDraft();state.step=['learn','solve','report'].includes(step)?step:'learn';
+  document.querySelectorAll('[data-step]').forEach(b=>{const active=b.dataset.step===state.step;b.classList.toggle('is-active',active);if(active)b.setAttribute('aria-current','step');else b.removeAttribute('aria-current');});
+  renderContent();
+  if(innerWidth<780)$('#content').scrollIntoView({behavior:'smooth',block:'start'});
+}
+function bookCard(){
+  const info=state.book;
+  if(!info)return '<section class="panel-card"><h2>Учебник</h2><p class="hint">Учебник пока не загрузился. <button class="text-button" data-action="reload-book">Повторить</button></p></section>';
+  const link=info.pdfUrl?'<a class="secondary" href="'+esc(safeUrl(info.pdfUrl))+'#page=1" target="_blank" rel="noopener noreferrer">Открыть учебник · PDF ↗</a>':'<p class="hint">PDF пока недоступен. Ниже можно открыть подготовленные страницы.</p>';
+  return '<section class="panel-card book-card"><div class="book-row"><span class="book-symbol" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 3h7a3 3 0 0 1 3 3v16a3 3 0 0 0-3-3H4zM14 6a3 3 0 0 1 3-3h4v16h-4a3 3 0 0 0-3 3M7 7h3M7 10h3"/></svg></span><div class="book-text"><h3><a href="'+esc(safeUrl(info.pdfUrl||info.cover))+'#page=1" target="_blank" rel="noopener noreferrer">'+esc(info.title)+'</a></h3><p>Под редакцией Д. И. Воскресенского</p>'+link+'</div></div><p class="assigned-note"><strong>Чтение от преподавателя:</strong> '+esc(info.assigned||'Страницы и разделы уточнит преподаватель')+'</p><details class="fold" id="book-search-fold"><summary>Найти тему в учебнике</summary><form class="search-form" id="book-search-form"><label class="sr-only" for="book-query">Тема для поиска</label><input id="book-query" placeholder="Например: главный лепесток" maxlength="120"><button type="submit" class="secondary">Найти</button></form><p class="hint">Поиск по подготовленным фрагментам, а не по всей книге. Для скана доступно оглавление и просмотр страниц.</p><div id="search-results" aria-live="polite"></div></details></section>';
+}
+function renderLearn(){
+  const t=currentTopic();
+  if(!t){return '<section class="panel-card"><h2>Разобраться в задаче</h2><p>Начните с теории диаграммы направленности.</p><button class="secondary" data-action="open-source" data-kind="theory" data-file="01-diagramma-napravlennosti.md">Открыть теорию</button><div class="next-row"><button class="primary" data-step="solve">К заданию →</button></div></section>'+bookCard();}
+  const tabs=state.topics.map(topic=>'<button class="topic-tab'+(t.id===topic.id?' is-active':'')+'" data-topic="'+esc(topic.id)+'" aria-pressed="'+(t.id===topic.id)+'">'+esc(topic.title)+'</button>').join('');
+  const sources=(t.sources||[]).map(s=>'<a href="'+esc(safeUrl(s.url))+'" target="_blank" rel="noopener noreferrer">'+esc(s.label)+'</a>').join(' · ');
+  return '<section class="panel-card"><div class="section-top"><h2>Понять перед расчётом</h2><span class="small-label">4 КОРОТКИЕ ТЕМЫ</span></div><p class="section-note">Выберите понятие. Если что-то осталось неясным — спросите помощника.</p><div class="topic-tabs" aria-label="Темы">'+tabs+'</div><h3 class="topic-title">'+esc(t.title)+'</h3><p class="topic-summary">'+esc(t.summary)+'</p>'+(t.illustration?'<img class="topic-image" src="'+esc(safeUrl(t.illustration))+'" alt="'+esc(t.title)+': поясняющая схема">':'')+(t.formula?'<div class="formula">'+esc(t.formula)+'</div>':'')+'<div class="sources-list">'+sources+'</div><div class="topic-actions"><button class="secondary" data-action="ask-topic">Объяснить эту тему</button><button class="text-button" data-action="open-source" data-kind="theory" data-file="'+esc(t.materialFile)+'">Теория подробнее</button></div><div class="next-row"><button class="primary" data-step="solve">Перейти к заданию →</button></div></section>'+bookCard();
+}
+function inputTable(){
+  if(!state.lab)return '<p class="hint">Данные задания пока недоступны.</p>';
+  const pts=[...(state.lab.known||[]).map(p=>({...p,gap:false})),...(state.lab.gaps||[]).map(angle=>({angle,gap:true}))].sort((a,b)=>a.angle-b.angle);
+  return '<div class="data-table-wrap"><table class="data-table"><caption class="sr-only">Исходные значения нормированной мощности</caption><thead><tr><th>Угол θ, °</th>'+pts.map(p=>'<th scope="col">'+number(p.angle)+'</th>').join('')+'</tr></thead><tbody><tr><th scope="row">Мощность P</th>'+pts.map(p=>'<td'+(p.gap?' class="gap"':'')+'>'+(p.gap?'?':number(p.power))+'</td>').join('')+'</tr></tbody></table></div>';
+}
+function graph(result){
+  const points=result?.points||state.lab?.known||[];if(!points.length)return '';
+  const W=640,H=255,pad=43;const min=Math.min(...points.map(p=>p.angle),...(state.lab?.gaps||[]));const max=Math.max(...points.map(p=>p.angle),...(state.lab?.gaps||[]));
+  const x=a=>pad+(a-min)/Math.max(1,max-min)*(W-2*pad),y=p=>H-pad-p*(H-2*pad);
+  let s='<svg class="plot" viewBox="0 0 '+W+' '+H+'" role="img" aria-label="График нормированной мощности от угла. '+(result?'Показаны известные, восстановленные точки и эталон.':'Показаны известные точки и пропуски.')+'"><title>Сечение диаграммы направленности</title>';
+  for(const n of [0,.25,.5,.75,1])s+='<line x1="'+pad+'" x2="'+(W-pad)+'" y1="'+y(n)+'" y2="'+y(n)+'" stroke="#e1e9e1"/><text x="'+(pad-8)+'" y="'+(y(n)+4)+'" font-size="10" text-anchor="end" fill="#71817a">'+number(n,2)+'</text>';
+  const angles=[...new Set([...points.map(p=>p.angle),...(state.lab?.gaps||[])])].sort((a,b)=>a-b);
+  angles.forEach(a=>{s+='<text x="'+x(a)+'" y="'+(H-pad+20)+'" font-size="10" text-anchor="middle" fill="#71817a">'+number(a)+'</text>';});
+  s+='<text x="'+(W-pad)+'" y="'+(H-7)+'" font-size="10" text-anchor="end" fill="#526a60">Угол θ, °</text><text x="'+pad+'" y="18" font-size="10" fill="#526a60">Нормированная мощность P</text>';
+  if(result){
+    let ref='';for(let i=0;i<=180;i++){const a=min+(max-min)*i/180;ref+=(i?'L':'M')+x(a).toFixed(2)+' '+y(Math.cos(a*Math.PI/180)**2).toFixed(2)+' ';}
+    s+='<path d="'+ref+'" stroke="#a0ad7a" stroke-width="2" stroke-dasharray="5 4" fill="none"/>';
+    s+='<polyline points="'+points.map(p=>x(p.angle).toFixed(2)+','+y(p.power).toFixed(2)).join(' ')+'" stroke="#498ca2" stroke-width="1.7" fill="none"/>';
   }
-  if (!res.ok || data.ok === false) throw new Error(data.error || 'Ошибка сервера: ' + res.status);
-  return data;
+  points.forEach(p=>{s+='<circle cx="'+x(p.angle)+'" cy="'+y(p.power)+'" r="'+(p.status==='restored'?5:4)+'" fill="'+(p.status==='restored'?'#d18b3b':'#176d61')+'"><title>θ = '+number(p.angle)+'°, P = '+number(p.power)+'</title></circle>';});
+  if(!result)(state.lab?.gaps||[]).forEach(a=>{s+='<line x1="'+x(a)+'" x2="'+x(a)+'" y1="'+y(0)+'" y2="'+y(.85)+'" stroke="#d5ded2" stroke-dasharray="3 4"/><text x="'+x(a)+'" y="'+y(.45)+'" text-anchor="middle" fill="#ae8144" font-size="20">?</text>';});
+  return s+'</svg><div class="plot-legend"><span style="--color:#176d61">Известные точки</span>'+(result?'<span style="--color:#d18b3b">Восстановленные</span><span style="--color:#a0ad7a">Эталон cos²θ</span>':'<span style="--color:#ae8144">? — нужно восстановить</span>')+'</div>';
 }
-
-async function loadStatus() {
-  try {
-    const s = await api('/api/status');
-    $('#badge-model').textContent = 'модель: ' + s.model;
-    const stubLabel = s.stubForced
-      ? 'режим: демонстрационный (включён вручную)'
-      : s.apiConfigured
-        ? 'режим: демонстрационный (резерв)'
-        : 'режим: демонстрационный (нет ключа)';
-    $('#badge-stub').textContent = s.stub ? stubLabel : 'режим: реальный вызов модели';
-    $('#badge-stub').className = 'badge ' + (s.stub ? 'warn' : 'ok');
-    $('#badge-key').textContent = s.apiConfigured ? 'ключ: задан в .env' : 'ключ: не задан';
-    $('#badge-key').className = 'badge ' + (s.apiConfigured ? 'ok' : 'warn');
-    $('#chat-note').textContent = s.note;
-  } catch (e) {
-    $('#badge-model').textContent = 'сервер недоступен';
-    $('#chat-note').textContent = 'Сервер не отвечает: ' + e.message;
-  }
+function resultCard(){
+  const calc=state.session?.calculation;if(!calc)return '';
+  const r=calc.result,comp=calc.comparison||{};if(!r?.points)return '';
+  const rows=(r.restored||[]).map(p=>'<tr><td>'+number(p.angle)+'</td><td>'+number(p.value)+'</td><td>'+number(p.reference)+'</td><td>'+number(p.absError)+'</td></tr>').join('');
+  return '<section class="panel-card" id="calculation-result"><h2>Ваш результат</h2>'+graph(r)+'<div class="result-summary"><div><small>ПРОВЕРКА ВЫЧИСЛЕНИЙ</small><b>'+(comp.allCorrect?'Расчёт совпадает':'Есть расхождение')+'</b><p>'+(comp.allCorrect?'Ваши значения совпали с линейной интерполяцией.':'Сравните свои значения с таблицей и проверьте подстановку.')+'</p></div><div><small>ТОЧНОСТЬ ВОССТАНОВЛЕНИЯ</small><b>Ошибка '+number(r.maxError)+'</b><p>Отличие от эталона — отдельный результат, а не оценка студента.</p></div></div><div class="data-table-wrap"><table class="data-table"><thead><tr><th>Угол, °</th><th>Интерполяция</th><th>Эталон</th><th>Ошибка</th></tr></thead><tbody>'+rows+'</tbody></table></div><p class="hint">Даже правильно выполненная интерполяция может отличаться от исходной кривой. Объясните это в выводе.</p><div class="next-row"><button class="primary" data-step="report">Записать вывод и сохранить →</button></div></section>';
 }
-
-// --- учебник и поиск ------------------------------------------------------
-async function renderBookBlock() {
-  try {
-    const info = await api('/api/book/info');
-    const frs = (info.fragments || [])
-      .map((f) => '<li>' + (f.section ? esc(f.section) + ' — ' : '') +
-        '<a href="' + esc(f.image || info.cover) + '" target="_blank" rel="noopener">стр. ' + f.page + ' файла PDF</a>: ' + esc(f.topic) + '</li>')
-      .join('');
-    return '<div class="book">' +
-      '<h3>Учебник</h3>' +
-      '<p><a href="' + esc(info.cover) + '" target="_blank" rel="noopener">' + esc(info.title) + '</a>, под ред. Д. И. Воскресенского' +
-      (info.pdfUrl ? ' · <a href="' + esc(info.pdfUrl) + '#page=1" target="_blank" rel="noopener">PDF</a>' : '') + '</p>' +
-      '<div class="box assigned"><b>Назначено преподавателем:</b> ' + esc(info.assigned || 'Страницы и разделы уточнит преподаватель') + '</div>' +
-      '<div class="box explain"><b>Материалы для пояснения</b> — страницы, найденные агентом при обработке скана; это не назначенное преподавателем обязательное чтение.' +
-      '<ul>' + (frs || '<li>пока нет</li>') + '</ul>' +
-      '<span class="hint">' + esc(info.pageNumberHint || 'Номера страниц указаны по файлу PDF.') + '</span></div>' +
-      '</div>';
-  } catch (e) {
-    return '<div class="box warn">Учебник недоступен: ' + esc(e.message) + '</div>';
-  }
+function renderSolve(){
+  const gaps=state.lab?.gaps||[-30,30];
+  return '<section class="panel-card"><div class="section-top"><h2>Восстановите два пропуска</h2><button class="text-button" data-action="open-source" data-kind="assignments" data-file="assignment-1.md">Полное задание</button></div><p class="section-note">Используйте линейную интерполяцию между соседними известными точками. Сначала запишите собственный расчёт.</p>'+inputTable()+(!state.session?.calculation?graph(): '')+'<details class="fold"><summary>Напомнить формулу и обозначения</summary><div class="formula">P(θ) = P₁ + (P₂ − P₁) · (θ − θ₁) / (θ₂ − θ₁)</div><p class="hint">θ₁ и θ₂ — углы двух известных соседних точек; P₁ и P₂ — их мощности. Угол θ находится между ними.</p><button class="text-button" data-question="Объясните линейную интерполяцию на отдельном примере, не решая моё задание.">Объяснить на другом примере</button></details><form id="calculation-form" class="form-section"><label>Что нужно найти в этой задаче?<textarea id="field-taskStatement" rows="2" maxlength="3000" placeholder="Кратко, своими словами…">'+esc(draftValue('taskStatement'))+'</textarea></label><div class="form-grid form-section"><label>Ваше P('+number(gaps[0])+'°)<input id="field-v1" inputmode="decimal" type="text" autocomplete="off" placeholder="От 0 до 1" value="'+esc(draftValue('v1'))+'" required></label><label>Ваше P('+number(gaps[1])+'°)<input id="field-v2" inputmode="decimal" type="text" autocomplete="off" placeholder="От 0 до 1" value="'+esc(draftValue('v2'))+'" required></label></div><label>Как вы получили эти значения?<textarea id="field-justification" maxlength="6000" rows="3" placeholder="Какие точки вы использовали и что подставили в формулу?" required>'+esc(draftValue('justification'))+'</textarea></label><p class="hint">После нажатия ваши значения сохранятся, а приложение выполнит независимый расчёт.</p><p id="calc-error" class="field-error" role="alert" hidden></p><div class="next-row"><button class="primary" type="submit" id="calculate-button">Проверить мой расчёт</button></div></form></section>'+resultCard()+bookCard();
 }
-
-function renderSearchBlock() {
-  return '<div class="search"><h3>Поиск по подготовленным фрагментам учебника</h3>' +
-    '<p class="hint">Ищет только по уже обработанным страницам. Указан номер страницы файла PDF. Полный текстовый поиск по скану без текстового слоя недоступен — откройте учебник и посмотрите оглавление.</p>' +
-    '<input id="book-q" type="text" placeholder="Например: теорема перемножения">' +
-    '<div class="row"><button id="book-search">Найти тему</button>' +
-    '<button id="book-open" class="ghost">Открыть учебник</button></div>' +
-    '<div id="book-results"></div></div>';
+function renderReport(){
+  const s=state.session;
+  if(!s)return '<section class="panel-card"><h2>Сохранение работы</h2><p>Начните занятие с указания ФИО. Тогда диалог, расчёт и вывод сохранятся в одной сессии.</p><button class="primary" data-action="identify">Ввести ФИО</button></section>';
+  const hasManual=!!s.manualSavedAt&&!!s.manual?.justification?.trim(),hasCalc=!!s.calculation,hasConclusion=!!draftValue('conclusion').trim();
+  return '<section class="panel-card"><p class="eyebrow">ВАША РАБОТА</p><h2>Один файл — всё занятие</h2><p class="section-note">Отчёт включает ФИО, дату, переписку с помощником, собственный расчёт, график и вывод.</p><div class="report-meta"><div><small>СТУДЕНТ</small><strong>'+esc(s.studentName)+'</strong></div><div><small>НАЧАЛО ЗАНЯТИЯ</small><strong>'+esc(localDate(s.createdAt))+'</strong></div><div><small>ГРУППА</small><strong>'+esc(s.group||'Не указана')+'</strong></div><div><small>СОСТОЯНИЕ</small><strong>'+(s.submittedAt?'Передано ассистенту':'Работа в процессе')+'</strong></div></div><ul class="checklist"><li class="'+(hasManual?'complete':'')+'">Собственные значения и объяснение</li><li class="'+(hasCalc?'complete':'')+'">Проверка расчёта и график</li><li class="'+(hasConclusion?'complete':'')+'">Вывод своими словами</li></ul>'+(!hasCalc?'<div class="notice warning">Сначала выполните расчёт. <button class="text-button" data-step="solve">Перейти к заданию</button></div>':'')+'<label>Ваш вывод<textarea id="field-conclusion" rows="4" maxlength="6000" placeholder="Совпал ли ваш расчёт с программой? Почему восстановленная кривая отличается от эталона?">'+esc(draftValue('conclusion'))+'</textarea></label><p class="hint">Сформулируйте отдельно правильность вычислений и точность восстановления.</p><div class="download-actions"><button class="primary" id="submit-session" data-action="submit">Сдать ассистенту и скачать отчёт ↓</button><button class="text-button" data-action="draft-report">Скачать черновик</button></div><p class="hint">Ассистент фиксирует сдачу в приложении. Чтобы передать работу преподавателю, приложите скачанный HTML-файл к заданию. Оценку выставляет преподаватель.</p><p id="report-error" class="field-error" role="alert" hidden></p>'+(s.submittedAt?'<div class="notice"><strong>Сдача зафиксирована</strong>'+esc(localDate(s.submittedAt))+'. Если скачивание не началось, <button class="text-button" data-action="draft-report">скачайте отчёт ещё раз</button>.</div>':'')+'<details class="fold"><summary>Продолжить работу позже</summary><p class="hint">Скачайте JSON-файл сессии. Его можно загрузить при следующем запуске через «Продолжить из файла сессии». HTML-отчёт предназначен для чтения и сдачи.</p><button class="secondary" data-action="export-json">Скачать сессию (JSON)</button></details><details class="fold"><summary>Добавить свою заметку с источником</summary><p class="hint">Заметка попадёт только в вашу сессию и будет отмечена как не проверенная преподавателем.</p><form id="knowledge-form"><label>Название<input name="title" maxlength="120" required></label><label>Заметка<textarea name="text" maxlength="3000" required></textarea></label><label>Источник<input name="source" placeholder="Учебник, раздел или ссылка" maxlength="300" required></label><div class="next-row"><button class="secondary" type="submit">Добавить заметку</button></div></form><div id="knowledge-note" class="hint" aria-live="polite"></div></details></section>';
 }
-
-async function searchBook() {
-  const q = $('#book-q').value.trim();
-  const box = $('#book-results');
-  if (!q) {
-    box.innerHTML = '<p class="hint">Введите тему для поиска.</p>';
-    return;
-  }
-  box.innerHTML = '<p class="hint">Поиск…</p>';
-  try {
-    const r = await api('/api/search?q=' + encodeURIComponent(q));
-    if (!r.count) {
-      box.innerHTML = '<div class="box warn">' + esc(r.message) + '</div><p class="hint">' + esc(r.suggestion) + '</p>';
-      return;
-    }
-    box.innerHTML = r.results
-      .map((f) => '<div class="search-result">' +
-        '<div><b>' + esc(f.topic) + '</b></div>' +
-        '<div class="hint">' + (f.section ? esc(f.section) : 'Раздел не установлен') + ' · стр. ' + f.page + ' файла PDF</div>' +
-        '<blockquote>' + esc(f.snippet) + '…</blockquote>' +
-        '<div class="hint">' + esc(f.note) + '</div>' +
-        '<a href="' + esc(f.image) + '" target="_blank" rel="noopener">Открыть страницу ' + f.page + ' (изображение)</a>' +
-        '</div>')
-      .join('');
-  } catch (e) {
-    box.innerHTML = '<div class="box warn">' + esc(e.message) + '</div>';
-  }
+function renderContent(){
+  $('#content').innerHTML=state.step==='solve'?renderSolve():state.step==='report'?renderReport():renderLearn();
+  if(state.operation)setOperation(true);
 }
-
-// --- разделы --------------------------------------------------------------
-async function renderTheory(kind) {
-  const sectionName = kind === 'theory' ? 'Теория' : 'Задание';
-  const data = await api('/api/content?kind=' + encodeURIComponent(kind));
-  const items = data.items || [];
-  const list = items
-    .map((it, i) => '<div class="doc-item" data-file="' + esc(it.file) + '">' + (i + 1) + '. ' + esc(it.title) + '</div>')
-    .join('');
-  const book = await renderBookBlock();
-  content().innerHTML =
-    '<h2>' + sectionName + '</h2>' + book +
-    (kind === 'theory' ? renderSearchBlock() : '') +
-    (items.length ? '<p class="hint">Выберите материал — он раскроется под списком.</p>' + list : '<p class="hint">Материалы ещё не добавлены.</p>') +
-    '<div class="doc-body" id="doc-body"></div>' +
-    (kind === 'assignments' ? '<h3>Неполное сечение (input.csv)</h3><div id="lab-table" class="hint">Загрузка…</div>' : '');
-  content().querySelectorAll('.doc-item').forEach((el) => {
-    el.addEventListener('click', async () => {
-      const doc = await api('/api/content/read?kind=' + encodeURIComponent(kind) + '&file=' + encodeURIComponent(el.dataset.file));
-      $('#doc-body').innerHTML = '<details class="doc-fold" open><summary>' + esc(doc.title) + '</summary>' + md(doc.text) + '</details>';
-      content().scrollIntoView({ block: 'start', behavior: 'smooth' });
-    });
-  });
-  if (kind === 'theory') {
-    $('#book-search').addEventListener('click', searchBook);
-    $('#book-open').addEventListener('click', () => window.open('/book/page-001.png', '_blank'));
-    $('#book-q').addEventListener('keydown', (e) => { if (e.key === 'Enter') searchBook(); });
-  }
-  if (kind === 'assignments') {
-    try {
-      const lab = await api('/api/lab');
-      $('#lab-table').innerHTML = knownTable(lab.known, lab.gaps) +
-        '<p class="hint">Пропуски отмечены «—». Значения пропусков не показываются: их нужно получить самостоятельно.</p>';
-    } catch (e) {
-      $('#lab-table').textContent = 'Не удалось прочитать input.csv: ' + e.message;
-    }
-  }
-}
-
-function knownTable(known, gaps) {
-  const rows = [];
-  const all = known.map((k) => ({ angle: k.angle, power: String(k.power).replace('.', ',') }))
-    .concat((gaps || []).map((g) => ({ angle: g, power: '—' })))
-    .sort((a, b) => a.angle - b.angle);
-  for (const r of all) rows.push('<tr><td>' + r.angle + '</td><td>' + r.power + '</td></tr>');
-  return '<table><tr><th>Угол, °</th><th>Мощность</th></tr>' + rows.join('') + '</table>';
-}
-// --- помощь в решении ------------------------------------------------------
-function renderHelp() {
-  content().innerHTML =
-    '<h2>Помощь в решении</h2>' +
-    '<div class="box warn"><strong>Правила помощи.</strong> Лаборант даёт подсказки наводящими вопросами и разбором ' +
-    'метода, но не подставляет числа и не раскрывает контрольные значения до вашего самостоятельного решения. ' +
-    'Сначала попробуйте сформулировать, что известно, что нужно найти и где возникла остановка.</div>' +
-    '<h3>Что стоит уточнить в вопросе</h3>' +
-    '<ul><li>что дано в ваших исходных данных;</li><li>какой шаг метода вы уже выполнили;</li>' +
-    '<li>что именно не сходится: результат, размерность, знак, порядок действий.</li></ul>' +
-    '<label>Где вы остановились<textarea id="help-text" rows="4" placeholder="Коротко опишите затруднение"></textarea></label>' +
-    '<div class="row"><button id="help-ask">Спросить подсказку</button>' +
-    '<span class="hint">Вопрос уйдёт в диалог в режиме «Помощь в решении».</span></div>' +
-    '<div class="box ok"><strong>Проверка расчёта отдельным модулем</strong> появится на шаге 5: ' +
-    'программный модуль сравнит ваши значения с результатом расчёта и покажет расхождение, не сообщая контрольный ответ.</div>';
-  $('#help-ask').addEventListener('click', () => {
-    const text = $('#help-text').value.trim();
-    if (!text) {
-      alert('Опишите, где вы остановились: без этого подсказка будет бесполезной.');
-      return;
-    }
-    $('#chat-mode').value = 'help';
-    sendChat(text);
-  });
-}
-
-// --- проверка и фиксация ручного расчёта -----------------------------------
-function renderCheck() {
-  const m = state.manual;
-  content().innerHTML =
-    '<h2>Проверка</h2>' +
-    '<div class="box warn">Сначала запишите <strong>свои</strong> значения и обоснование: они сохраняются под вашим именем ' +
-    'до того, как вы увидите результат расчёта. Контрольные значения закрыты.</div>' +
-    '<h3>Мой ручной расчёт</h3>' +
-    '<div class="grid2">' +
-    '<label>Угол 1, градусы<input id="m-a1" type="text" value="' + esc(m.a1) + '"></label>' +
-    '<label>Моё значение P1<input id="m-v1" type="text" value="' + esc(m.v1) + '"></label>' +
-    '<label>Угол 2, градусы<input id="m-a2" type="text" value="' + esc(m.a2) + '"></label>' +
-    '<label>Моё значение P2<input id="m-v2" type="text" value="' + esc(m.v2) + '"></label>' +
-    '</div>' +
-    '<label>Обоснование метода<textarea id="m-just" rows="4" placeholder="Почему выбран этот метод и как получены значения">' +
-    esc(m.justification) + '</textarea></label>' +
-    '<div class="row"><button id="m-save">Зафиксировать ручной расчёт</button>' +
-    '<button id="m-review" class="ghost">Спросить проверку обоснования</button></div>' +
-    '<p class="hint" id="m-note"></p>' +
-    '<hr>' +
-    '<div class="box warn"><strong>Порядок действий.</strong> Кнопка «Проверить мой расчёт» откроется только после ' +
-    'фиксации вашего расчёта. Приложение сохранит в журнал момент открытия — так видно, считали ли вы сами.</div>' +
-    '<div class="row"><button id="m-calc">Проверить мой расчёт</button>' +
-    '<span class="hint" id="m-calc-note">Заблокировано до фиксации ручного расчёта.</span></div>' +
-    '<label>Свой CSV (необязательно, для проверки некорректных входов)<textarea id="m-csv" rows="3" ' +
-    'placeholder="angle_deg;power&#10;-90;0&#10;..."></textarea></label>' +
-    '<div id="lab-result"></div>';
-  const read = () => {
-    state.manual = {
-      a1: $('#m-a1').value.trim(),
-      v1: $('#m-v1').value.trim(),
-      a2: $('#m-a2').value.trim(),
-      v2: $('#m-v2').value.trim(),
-      justification: $('#m-just').value.trim(),
-    };
-    return state.manual;
-  };
-  $('#m-save').addEventListener('click', async () => {
-    const m2 = read();
-    if (!m2.v1 || !m2.v2 || !m2.justification) {
-      $('#m-note').textContent = 'Нужны оба значения и обоснование: иначе фиксировать нечего.';
-      return;
-    }
-    try {
-      const r = await api('/api/results', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ student: studentName(), group: studentGroup(), section: 'ручной расчёт', payload: m2 }),
-      });
-      state.manualFixed = true;
-      $('#m-calc').disabled = false;
-      $('#m-calc-note').textContent = 'Расчёт можно открыть.';
-      $('#m-note').textContent = 'Зафиксировано: ' + r.saved.file + ' (момент фиксации записан в журнал)';
-      logEvent('manual_fix', { v1: m2.v1, v2: m2.v2 });
-    } catch (e) {
-      $('#m-note').textContent = e.message;
-    }
-  });
-  $('#m-calc').disabled = !state.manualFixed;
-  $('#m-calc').addEventListener('click', async () => {
-    const csv = $('#m-csv').value.trim();
-    $('#m-calc-note').textContent = 'Расчёт выполняется…';
-    try {
-      const body = { student: studentName(), group: studentGroup(), manualFixed: state.manualFixed, manual: read() };
-      if (csv) body.csv = csv;
-      const r = await api('/api/lab/restore', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      });
-      state.manualFixed = true;
-      renderLabResult(r);
-      $('#m-calc-note').textContent = 'Расчёт открыт и записан в журнал.';
-    } catch (e) {
-      $('#lab-result').innerHTML = '<div class="box warn">Расчёт не выполнен: ' + esc(e.message) + '</div>';
-      $('#m-calc-note').textContent = 'Исправьте данные и повторите.';
-    }
-  });
-  $('#m-review').addEventListener('click', () => {
-    const m2 = read();
-    if (!m2.justification) {
-      $('#m-note').textContent = 'Сначала напишите обоснование — его и будет разбирать лаборант.';
-      return;
-    }
-    $('#chat-mode').value = 'review';
-    sendChat('Обоснование метода: ' + m2.justification);
-  });
-}
-// График без внешних библиотек: SVG с эталоном cos²θ, известными и восстановленными точками.
-function drawGraph(result) {
-  const W = 640;
-  const H = 320;
-  const pad = 40;
-  const xs = result.points.map((p) => p.angle);
-  const minA = Math.min(...xs);
-  const maxA = Math.max(...xs);
-  const x = (a) => pad + ((a - minA) / (maxA - minA)) * (W - 2 * pad);
-  const y = (v) => H - pad - v * (H - 2 * pad);
-  let ref = '';
-  for (let a = minA; a <= maxA; a += 2) {
-    const v = Math.cos((a * Math.PI) / 180) ** 2;
-    ref += (a === minA ? 'M' : 'L') + x(a).toFixed(1) + ' ' + y(v).toFixed(1) + ' ';
-  }
-  const known = result.points.filter((p) => p.status === 'known');
-  const rest = result.points.filter((p) => p.status === 'restored');
-  const circles = known.map((p) => '<circle cx="' + x(p.angle).toFixed(1) + '" cy="' + y(p.power).toFixed(1) + '" r="4" fill="#1c6dd0"/>').join('') +
-    rest.map((p) => '<circle cx="' + x(p.angle).toFixed(1) + '" cy="' + y(p.power).toFixed(1) + '" r="5" fill="#d0341c"/>').join('');
-  const labels = known.concat(rest).map((p) => '<text x="' + x(p.angle).toFixed(1) + '" y="' + (H - pad + 16) + '" font-size="11" text-anchor="middle">' + p.angle + '</text>').join('');
-  return '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" style="max-width:680px;border:1px solid #ddd;background:#fff">' +
-    '<line x1="' + pad + '" y1="' + (H - pad) + '" x2="' + (W - pad) + '" y2="' + (H - pad) + '" stroke="#888"/>' +
-    '<line x1="' + pad + '" y1="' + pad + '" x2="' + pad + '" y2="' + (H - pad) + '" stroke="#888"/>' +
-    '<text x="' + (W - pad) + '" y="' + (H - pad + 30) + '" font-size="11" text-anchor="end">угол θ, °</text>' +
-    '<text x="6" y="' + pad + '" font-size="11">P, норм.</text>' +
-    '<path d="' + ref + '" fill="none" stroke="#1c9d3a" stroke-width="2"/>' +
-    circles + labels +
-    '<text x="' + pad + '" y="18" font-size="11">зелёная линия — эталон cos²θ · синие точки — известные · красные — восстановленные</text>' +
-    '</svg>';
-}
-
-// События пишутся в локальный журнал на сервере (results/journal.jsonl).
-function logEvent(event, details) {
-  let student = '';
-  let group = '';
-  try { student = $('#student-name').value.trim(); } catch { /* нет поля */ }
-  try { group = $('#student-group').value.trim(); } catch { /* нет поля */ }
-  api('/api/journal', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ student, group, event, details: details || {} }),
-  }).catch(() => { /* журнал не должен мешать работе */ });
-}
-
-function renderLabResult(r) {
-  const rows = r.points.map((p) => {
-    const status = p.status === 'known' ? 'известно' : 'восстановлено';
-    const val = String(p.power).replace('.', ',');
-    const ref = p.reference != null ? String(p.reference.toFixed(3)).replace('.', ',') : '';
-    const err = p.absError != null ? String(p.absError.toFixed(3)).replace('.', ',') : '—';
-    return '<tr><td>' + p.angle + '</td><td>' + val + '</td><td>' + status + '</td><td>' + ref + '</td><td>' + err + '</td></tr>';
+function renderMessages(){
+  const messages=state.session?.dialog||[];const log=$('#chat-log');
+  if(!messages.length){log.innerHTML='<div class="chat-empty"><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M8 11h32v22H22l-9 7v-7H8zM15 19h18M15 25h12"/></svg><p>Начните с вопроса или выберите<br>одну из тем выше.</p></div>';return;}
+  log.innerHTML=messages.map((m)=>{
+    const user=m.role==='user',prov=m.provenance||{};
+    const label=user?'Вы':prov.kind==='model'?'Помощник':'Справка из материалов курса';
+    const sources=prov.sources||[];
+    const cleaned=String(m.content||m.text||'').replace(/\[источник:\s*[^\]]+\]/gi,'');
+    const refs=sources.map(s=>'<button class="source-button" data-source-id="'+esc(s.id)+'">'+esc(s.title||s.id)+'</button>').join('');
+    const time=m.at?new Date(m.at).toLocaleTimeString('ru-RU',{hour:'2-digit',minute:'2-digit'}):'';
+    return '<article class="message '+(user?'user':'assistant')+'"><div class="message-label"><span>'+label+'</span><span>'+esc(time)+'</span></div><div class="message-bubble">'+markdown(cleaned)+'</div>'+(!user?'<div class="message-sources">'+refs+'</div>':'')+(!user&&prov.kind!=='model'?'<div class="message-badge">'+(prov.kind==='fallback'?'Нейросеть не ответила — показана справка.':prov.kind==='imported'?'Импортированная запись.':'Справочный режим · без ответа нейросети')+'</div>':'')+(!user&&prov.sourcesValid===false?'<div class="message-badge">Ссылки ответа требуют проверки по материалам.</div>':'')+'</article>';
   }).join('');
-  const comp = r.comparison || { provided: false, pairs: [], allCorrect: null };
-  const correctness = comp.allCorrect === null
-    ? 'Свои значения не введены — сравнить нечего.'
-    : comp.allCorrect
-      ? 'Ваш ручной расчёт совпадает с расчётом приложения: интерполяция выполнена верно.'
-      : 'Ваш ручной расчёт расходится с расчётом приложения: проверьте подстановку значений в формулу.';
-  const pairs = comp.pairs && comp.pairs.length
-    ? '<table><tr><th>Угол, °</th><th>Ваше значение</th><th>Расчёт приложения</th><th>Расхождение</th><th>Итог</th></tr>' +
-      comp.pairs.map((p) => '<tr><td>' + p.angle + '</td><td>' + (p.studentValue == null ? '—' : esc(String(p.studentValue))) +
-        '</td><td>' + esc(String(p.appValue)) + '</td><td>' + (p.diff == null ? '—' : esc(String(p.diff.toFixed(3)))) +
-        '</td><td>' + (p.matches ? 'совпадает' : 'расходится') + '</td></tr>').join('') + '</table>'
-    : '';
-  const accuracy =
-    'Восстановленные значения отличаются от эталонной кривой cos²θ на ' + String(r.maxError.toFixed(3)).replace('.', ',') +
-    ' в точках ±30°. Это ограничение метода (замена гладкой кривой отрезком), а не ошибка расчёта. ' +
-    'Порог ε = 0,05 показан как пример условия точности и не утверждён преподавателем как обязательный критерий.';
-  $('#lab-result').innerHTML =
-    '<h3>Расчёт приложения (линейная интерполяция)</h3>' +
-    '<table><tr><th>Угол, °</th><th>P</th><th>Статус</th><th>Эталон cos²θ</th><th>|Δ|</th></tr>' + rows + '</table>' +
-    drawGraph(r) +
-    '<div class="box ' + (comp.allCorrect ? 'ok' : 'warn') + '"><b>1. Правильно ли вы выполнили интерполяцию.</b> ' + esc(correctness) + '</div>' +
-    pairs +
-    '<div class="box warn"><b>2. Насколько восстановление точное относительно эталона.</b> ' + esc(accuracy) + '</div>' +
-    '<div class="row"><button id="lab-save">Сохранить расчёт</button>' +
-    '<button id="lab-report" class="ghost">Скачать отчёт</button>' +
-    '<span class="hint" id="lab-save-note"></span></div>' +
-    '<p class="hint">Расчёт приложения не зависит от ваших значений: меняется только сравнение.</p>';
-  $('#lab-save').addEventListener('click', async () => {
-    try {
-      const saved = await api('/api/results', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          student: studentName(),
-          group: studentGroup(),
-          section: 'расчёт приложения',
-          payload: { restored: r.restored, maxError: r.maxError, known: r.known, manual: state.manual, comparison: comp },
-        }),
-      });
-      $('#lab-save-note').textContent = 'Сохранено: ' + saved.saved.file;
-    } catch (e) {
-      $('#lab-save-note').textContent = e.message;
-    }
-  });
-  $('#lab-report').addEventListener('click', async () => {
-    try {
-      const res = await fetch('/api/lab/report', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ student: studentName(), group: studentGroup(), manual: state.manual }),
-      });
-      if (!res.ok) throw new Error('Не удалось подготовить отчёт');
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = 'lab-report.html';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-      $('#lab-save-note').textContent = 'Отчёт скачан: lab-report.html';
-    } catch (e) {
-      $('#lab-save-note').textContent = e.message;
-    }
-  });
+  if(state.sending)log.innerHTML+='<div class="typing busy-label" role="status">Помощник готовит ответ</div>';
+  log.scrollTop=log.scrollHeight;
+}
+function updateAssistantStatus(reply){
+  const s=state.status||{};let text='Подключение ещё не проверено',mode='';
+  if(reply){if(reply.stub){text=reply.fallback?'Справочный режим · модель не ответила':'Справочный режим · материалы курса';mode='offline';}else{text='Нейросеть отвечает · материалы курса';mode='live';}}
+  else if(s.stub){text='Справочный режим · материалы курса';mode='offline';}
+  else if(s.apiConfigured||s.provider==='local'){text='Модель настроена · готова к проверке';}
+  $('#assistant-state').textContent=text;$('#status-dot').className='status-dot '+mode;
+}
+async function sendQuestion(question){
+  if(state.sending)return;if(!requireSession())return;
+  const text=String(question||$('#chat-input').value).trim();if(!text)return;
+  if(question)$('#chat-input').value=text;
+  showError('#chat-error','');state.sending=true;$('#chat-send').disabled=true;$('#chat-send').textContent='Отвечает…';
+  const id=state.session.id;const before=[...(state.session.dialog||[])];
+  state.session.dialog=[...before,{role:'user',content:text,at:new Date().toISOString()}];renderMessages();
+  try{
+    await flushSave();
+    const r=await api('/api/chat',post({sessionId:id,question:text,mode:state.step==='solve'?'help':state.step==='report'?'review':'theory',topic:state.topic}));
+    if(r.session)setSession(r.session);else state.session.dialog=[...before,{role:'user',content:text,at:new Date().toISOString()},{role:'assistant',content:r.answer,at:new Date().toISOString(),provenance:{kind:r.stub?(r.fallback?'fallback':'offline'):'model',sources:r.sources,model:r.model,sourcesValid:r.sourcesValid}}];
+    if($('#chat-input').value.trim()===text)$('#chat-input').value='';updateAssistantStatus(r);
+  }catch(e){if(state.session?.id===id)state.session.dialog=before;showError('#chat-error',e.message);}
+  finally{state.sending=false;$('#chat-send').disabled=false;$('#chat-send').innerHTML='Спросить <span aria-hidden="true">↑</span>';renderMessages();}
+}
+async function openSource(kind,file){
+  file=String(file||'');if(file.startsWith(kind+'/'))file=file.slice(kind.length+1);
+  $('#material-title').textContent='Учебный материал';$('#material-body').innerHTML='<p>Загружаем…</p>';$('#material-dialog').showModal();
+  try{const doc=await api('/api/content/read?kind='+encodeURIComponent(kind)+'&file='+encodeURIComponent(file));$('#material-title').textContent=doc.title;$('#material-body').innerHTML=markdown(doc.text);}
+  catch(e){$('#material-body').innerHTML='<div class="notice error">'+esc(e.message)+'</div>';}
+}
+async function openSourceId(id){
+  if(id.startsWith('knowledge/teacher/'))return openSource('knowledge',id.slice('knowledge/teacher/'.length));
+  const at=id.indexOf('/');if(at<0)return;return openSource(id.slice(0,at),id.slice(at+1));
+}
+async function searchBook(){
+  const q=$('#book-query')?.value.trim();const box=$('#search-results');if(!box)return;
+  if(!q){box.innerHTML='<p class="hint">Введите тему или ключевые слова.</p>';return;}
+  box.innerHTML='<p class="hint">Ищем в подготовленных фрагментах…</p>';
+  try{const r=await api('/api/search?q='+encodeURIComponent(q));
+    if(!r.count){box.innerHTML='<p class="notice">В подготовленных фрагментах тема не найдена. Это не означает, что её нет в книге.</p><a class="secondary" href="/api/book#page=1" target="_blank" rel="noopener noreferrer">Открыть учебник и оглавление ↗</a>';return;}
+    box.innerHTML=r.results.map(f=>'<article class="search-result"><h4>'+esc(f.topic)+'</h4><p>'+esc(f.section||'Раздел не уточнён')+' · страница PDF '+number(f.page,0)+(f.printedPage?' · печатная '+number(f.printedPage,0):'')+'</p><p>'+esc(f.snippet)+'</p><div class="search-links"><a href="/api/book#page='+encodeURIComponent(f.page)+'" target="_blank" rel="noopener noreferrer">Страница '+number(f.page,0)+' в PDF ↗</a>'+(f.image?'<a href="'+esc(safeUrl(f.image))+'" target="_blank" rel="noopener noreferrer">Открыть изображение ↗</a>':'')+'</div></article>').join('');
+  }catch(e){box.innerHTML='<p class="field-error">'+esc(e.message)+'</p>';}
+}
+async function calculate(){
+  if(state.operation)return;if(!requireSession())return;collectDraft();setOperation(true);showError('#calc-error','');
+  const button=$('#calculate-button');const controls=[...$('#calculation-form').elements];controls.forEach(el=>{el.disabled=true;});button.textContent='Проверяем…';
+  try{
+    await flushSave();const gaps=state.lab.gaps;
+    const manual={a1:String(gaps[0]),v1:draftValue('v1'),a2:String(gaps[1]),v2:draftValue('v2'),justification:draftValue('justification')};
+    const saved=await api('/api/sessions/'+state.session.id,patch({manual,taskStatement:draftValue('taskStatement')}));setSession(saved.session);
+    const r=await api('/api/lab/restore',post({sessionId:state.session.id}));
+    if(r.session)setSession(r.session);else state.session.calculation={result:r,comparison:r.comparison};
+    renderContent();toast('Расчёт сохранён. Ниже — результат независимой проверки.');
+  }catch(e){showError('#calc-error',e.message);button.disabled=false;button.textContent='Проверить мой расчёт';}
+  finally{setOperation(false);controls.forEach(el=>{el.disabled=false;});}
+}
+async function download(url,fallbackName){
+  const res=await fetch(url);if(!res.ok){let msg='Не удалось скачать файл.';try{msg=(await res.json()).error||msg;}catch{}throw new Error(msg);}
+  const blob=await res.blob();const disposition=res.headers.get('content-disposition')||'';let filename=fallbackName;
+  const utf=disposition.match(/filename\*=UTF-8''([^;]+)/i),ascii=disposition.match(/filename="([^"]+)"/i);
+  if(utf){try{filename=decodeURIComponent(utf[1]);}catch{}}else if(ascii)filename=ascii[1];
+  const href=URL.createObjectURL(blob),a=document.createElement('a');a.href=href;a.download=filename;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(href),30000);
+}
+async function saveAndDownload(submit){
+  if(state.operation)return;if(state.sending){toast('Дождитесь ответа помощника: он тоже попадёт в отчёт.');return;}if(!requireSession())return;collectDraft();setOperation(true);showError('#report-error','');
+  const button=$('#submit-session');if(button){button.disabled=true;button.textContent=submit?'Сохраняем и готовим файл…':'Готовим файл…';}
+  try{
+    queueSave({conclusion:draftValue('conclusion'),taskStatement:draftValue('taskStatement')});await flushSave();
+    if(submit){const r=await api('/api/sessions/'+state.session.id+'/submit',post({}));setSession(r.session);}
+    await download('/api/sessions/'+state.session.id+'/report','Лабораторная_ДН.html');
+    renderContent();toast(submit?'Сдача ассистенту зафиксирована. Отчёт скачан.':'Черновик отчёта скачан.');
+  }catch(e){showError('#report-error',e.message);if(button){button.disabled=false;button.textContent='Сдать ассистенту и скачать отчёт ↓';}}
+  finally{setOperation(false);}
+}
+function help(){
+  $('#material-title').textContent='Как пройти лабораторную';
+  $('#material-body').innerHTML='<ol><li>Введите ФИО и нажмите «Начать работу».</li><li>На шаге «Разобраться» изучите четыре темы и откройте учебник. Вопросы можно задавать помощнику обычными словами.</li><li>На шаге «Выполнить» запишите свои два значения и объяснение. Нажмите «Проверить мой расчёт».</li><li>На шаге «Сохранить» напишите вывод и нажмите «Сдать ассистенту и скачать отчёт».</li><li>Откройте скачанный HTML-файл. В нём — ФИО, дата, диалог, расчёт, график и вывод. Передайте этот файл преподавателю.</li></ol><div class="notice">Справочный режим работает без нейросети: он показывает подготовленные материалы. Для свободного диалога преподаватель один раз настраивает облачную или локальную модель. Выбирать модель и вводить ключ в интерфейсе студента не требуется.</div><p>Чтобы продолжить занятие на другом компьютере, скачайте JSON на шаге «Сохранить», затем используйте «Продолжить из файла сессии».</p>';
+  $('#material-dialog').showModal();
 }
 
-// --- дополнение знаний -----------------------------------------------------
-async function renderKnowledge() {
-  content().innerHTML =
-    '<h2>Дополнение знаний</h2>' +
-    '<div class="box warn">Дополнительные сведения сохраняются <strong>вместе с источником</strong> и помечаются как ' +
-    'непроверенные. Лаборант не считает их достоверными автоматически и обязан указывать источник в ответе.</div>' +
-    '<label>Название<input id="k-title" type="text" placeholder="Например: конспект лекции 7"></label>' +
-    '<label>Текст сведения<textarea id="k-text" rows="4" placeholder="Формулировка, формула, замечание"></textarea></label>' +
-    '<div class="grid2">' +
-    '<label>Источник (обязательно)<input id="k-source" type="text" placeholder="учебник и страница, ссылка или «конспект, стр. 12»"></label>' +
-    '<label>Кто добавил<input id="k-by" type="text" placeholder="студент или преподаватель"></label>' +
-    '</div>' +
-    '<div class="row"><button id="k-add">Добавить сведение</button><span class="hint" id="k-note"></span></div>' +
-    '<h3>Сохранённые сведения</h3><div id="k-list" class="hint">Загрузка…</div>';
-  $('#k-add').addEventListener('click', async () => {
-    try {
-      const r = await api('/api/knowledge', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          title: $('#k-title').value,
-          text: $('#k-text').value,
-          source: $('#k-source').value,
-          addedBy: $('#k-by').value,
-        }),
-      });
-      $('#k-note').textContent = 'Добавлено: ' + r.item.title + ' (источник: ' + r.item.source + ')';
-      $('#k-title').value = '';
-      $('#k-text').value = '';
-      $('#k-source').value = '';
-      loadKnowledgeList();
-    } catch (e) {
-      $('#k-note').textContent = e.message;
-    }
-  });
-  loadKnowledgeList();
-}
-
-async function loadKnowledgeList() {
-  try {
-    const data = await api('/api/knowledge');
-    const items = data.items || [];
-    if (!items.length) {
-      $('#k-list').textContent = 'Пока ничего не добавлено.';
-      return;
-    }
-    $('#k-list').innerHTML = items
-      .map(
-        (it) =>
-          '<div class="doc-item"><strong>' + esc(it.title) + '</strong> ' +
-          '<span class="tag">' + esc(it.status || 'не проверено') + '</span><br>' +
-          '<span class="hint">источник: ' + esc(it.source) + ' · добавил: ' + esc(it.addedBy) + '</span></div>'
-      )
-      .join('');
-  } catch (e) {
-    $('#k-list').textContent = 'Не удалось получить список: ' + e.message;
+$('#identity-form').addEventListener('submit',async e=>{
+  e.preventDefault();showError('#identity-error','');const b=$('#start-session');b.disabled=true;
+  try{const r=await api('/api/sessions',post({studentName:$('#student-name').value.trim(),group:$('#student-group').value.trim(),topic:state.topic,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone}));setSession(r.session);state.draft={};renderContent();renderMessages();toast('Занятие началось. Ваши результаты будут сохраняться.');}
+  catch(err){showError('#identity-error',err.message);}finally{b.disabled=false;}
+});
+$('#chat-form').addEventListener('submit',e=>{e.preventDefault();sendQuestion();});
+$('#chat-input').addEventListener('keydown',e=>{if(e.key==='Enter'&&(e.ctrlKey||e.metaKey)){e.preventDefault();sendQuestion();}});
+$('#new-session').addEventListener('click',async()=>{
+  if(state.sending||state.operation){toast('Дождитесь завершения текущего действия.');return;}
+  if(!confirm('Начать новое занятие? Текущая сессия останется на этом компьютере. Для переноса сохраните JSON на шаге «Сохранить».'))return;
+  state.operation=true;
+  try{await flushSave();}catch{toast('Изменения не сохранены. Сначала восстановите связь с приложением.');return;}finally{state.operation=false;}
+  state.session=null;state.draft={};state.pending={};remember(null);$('#identity-card').hidden=false;$('#identity-form').reset();$('#new-session').hidden=true;$('#session-label').textContent='Лабораторная № 1';$('#save-state').textContent='Новое занятие';renderMessages();changeStep('learn');$('#student-name').focus();
+});
+$('#import-session').addEventListener('click',()=>$('#import-file').click());
+$('#import-file').addEventListener('change',async()=>{
+  const f=$('#import-file').files?.[0];if(!f)return;
+  try{if(f.size>2*1024*1024)throw new Error('Файл сессии слишком большой (максимум 2 МБ).');const json=JSON.parse(await f.text());const r=await api('/api/sessions/import',post({session:json.session||json}));setSession(r.session);state.draft={};state.topic=r.session.topic||'pattern';renderMessages();changeStep('report');toast('Сессия восстановлена как новая работа. Проверьте данные перед сдачей.');}
+  catch(e){showError('#identity-error',e instanceof SyntaxError?'Файл не является JSON-сессией приложения. Выберите файл с расширением .json.':e.message);}finally{$('#import-file').value='';}
+});
+$('#close-dialog').addEventListener('click',()=>$('#material-dialog').close());
+$('#material-dialog').addEventListener('click',e=>{if(e.target===$('#material-dialog')){const r=$('#material-dialog').getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)$('#material-dialog').close();}});
+$('#open-help').addEventListener('click',help);
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('button');if(!b)return;
+  if(state.operation&&(b.dataset.step||b.dataset.topic)){toast('Дождитесь завершения текущего действия.');return;}
+  if(b.dataset.step){changeStep(b.dataset.step);return;}
+  if(b.dataset.topic){collectDraft();state.topic=b.dataset.topic;if(state.session)queueSave({topic:state.topic});renderContent();return;}
+  if(b.dataset.question){sendQuestion(b.dataset.question);return;}
+  if(b.dataset.sourceId){openSourceId(b.dataset.sourceId);return;}
+  const a=b.dataset.action;if(!a)return;
+  if(a==='identify'){requireSession();return;}
+  if(a==='open-source'){openSource(b.dataset.kind,b.dataset.file);return;}
+  if(a==='ask-topic'){sendQuestion(currentTopic()?.question||'Объясните текущую тему простыми словами.');return;}
+  if(a==='reload-book'){try{state.book=await api('/api/book/info');renderContent();}catch(err){toast(err.message);}return;}
+  if(a==='submit'){saveAndDownload(true);return;}
+  if(a==='draft-report'){saveAndDownload(false);return;}
+  if(a==='export-json'){if(state.sending||state.operation){toast('Дождитесь завершения текущего действия.');return;}state.operation=true;try{collectDraft();queueSave({conclusion:draftValue('conclusion'),taskStatement:draftValue('taskStatement')});await flushSave();await download('/api/sessions/'+state.session.id+'/export','Сессия_ДН.json');toast('Файл сессии скачан.');}catch(err){toast(err.message);}finally{state.operation=false;}return;}
+});
+document.addEventListener('submit',async e=>{
+  if(e.target.id==='book-search-form'){e.preventDefault();searchBook();}
+  if(e.target.id==='calculation-form'){e.preventDefault();calculate();}
+  if(e.target.id==='knowledge-form'){
+    e.preventDefault();if(!requireSession())return;const f=e.target;const data=Object.fromEntries(new FormData(f).entries());
+    try{const r=await api('/api/knowledge',post({...data,sessionId:state.session.id}));if(r.session)setSession(r.session);f.reset();$('#knowledge-note').textContent='Заметка сохранена только в вашей сессии.';}catch(err){$('#knowledge-note').textContent=err.message;}
   }
-}
-
-// --- результаты ------------------------------------------------------------
-async function renderResults() {
-  content().innerHTML =
-    '<h2>Результаты</h2>' +
-    '<div class="box">Здесь сохраняются диалог и состояние работы. Файлы лежат на сервере в папке <code>results/</code> ' +
-    '(она исключена из Git). Ключ API в них не попадает.</div>' +
-    '<div class="row"><button id="r-save">Сохранить диалог и состояние</button>' +
-    '<button id="r-journal" class="ghost">Скачать журнал</button>' +
-    '<span class="hint" id="r-note"></span></div>' +
-    '<h3>Сохранённые записи</h3><div id="r-list" class="hint">Загрузка…</div>';
-  $('#r-journal').addEventListener('click', () => {
-    const student = studentNameSafe();
-    window.open('/api/journal/export' + (student ? '?student=' + encodeURIComponent(student) : ''), '_blank');
-  });
-  $('#r-save').addEventListener('click', async () => {
-    try {
-      const r = await api('/api/results', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          student: studentName(),
-          group: studentGroup(),
-          section: 'диалог и состояние',
-          payload: { messages: state.messages, manual: state.manual, savedAt: new Date().toISOString() },
-        }),
-      });
-      $('#r-note').textContent = 'Сохранено: ' + r.saved.file;
-      loadResultsList();
-    } catch (e) {
-      $('#r-note').textContent = e.message;
+});
+document.addEventListener('input',e=>{
+  if(e.target.id.startsWith('field-')){
+    const key=e.target.id.slice(6);state.draft[key]=e.target.value;
+    if(['conclusion','taskStatement'].includes(key))queueSave({[key]:e.target.value});
+    else if(['v1','v2','justification'].includes(key)&&state.session){
+      const gaps=state.lab?.gaps||[-30,30];
+      queueSave({manual:{a1:String(gaps[0]),v1:draftValue('v1'),a2:String(gaps[1]),v2:draftValue('v2'),justification:draftValue('justification')}});
+      const previous=$('#calculation-result');if(previous){previous.innerHTML='<div class="notice">Вы изменили свой расчёт. Нажмите «Проверить мой расчёт», чтобы обновить результат.</div>';}
     }
-  });
-  loadResultsList();
-}
-
-async function loadResultsList() {
-  try {
-    const data = await api('/api/results');
-    const items = data.items || [];
-    if (!items.length) {
-      $('#r-list').textContent = 'Записей пока нет.';
-      return;
-    }
-    $('#r-list').innerHTML =
-      '<table><tr><th>Файл</th><th>Студент</th><th>Группа</th><th>Раздел</th><th>Сохранено</th></tr>' +
-      items
-        .map(
-          (it) =>
-            '<tr><td>' + esc(it.file) + '</td><td>' + esc(it.student || '') + '</td><td>' + esc(it.group || '') +
-            '</td><td>' + esc(it.section || '') + '</td><td>' + esc(it.savedAt || '') + '</td></tr>'
-        )
-        .join('') +
-      '</table>';
-  } catch (e) {
-    $('#r-list').textContent = 'Не удалось получить список: ' + e.message;
   }
+});
+window.addEventListener('beforeunload',e=>{if(state.sending||state.operation||state.saveJobs||Object.keys(state.pending).length){e.preventDefault();e.returnValue='';}});
+async function init(){
+  const results=await Promise.allSettled([api('/api/status'),api('/api/topics'),api('/api/book/info'),api('/api/lab')]);
+  for(let i=0;i<results.length;i++){const r=results[i];if(r.status!=='fulfilled')continue;if(i===0)state.status=r.value;if(i===1)state.topics=r.value.topics||r.value.items||[];if(i===2)state.book=r.value;if(i===3)state.lab=r.value;}
+  updateAssistantStatus();
+  const id=remembered();if(id){try{const r=await api('/api/sessions/'+encodeURIComponent(id));setSession(r.session);state.topic=r.session.topic||state.topic;}catch(e){remember(null);if(e.status!==404)toast('Предыдущее занятие сейчас недоступно. Его можно продолжить из JSON-файла.');}}
+  renderContent();renderMessages();
+  if(!state.status){showError('#identity-error','Приложение не отвечает. Проверьте, что окно запуска остаётся открытым, и обновите страницу.');$('#assistant-state').textContent='Нет связи с приложением';}
 }
-// --- диалог ---------------------------------------------------------------
-function addMessage(role, text, tag) {
-  const log = $('#chat-log');
-  const div = document.createElement('div');
-  div.className = 'msg ' + role;
-  div.innerHTML =
-    '<div class="who">' + (role === 'user' ? 'Вы' : 'ИИ-лаборант') + (tag ? ' · <span class="tag">' + esc(tag) + '</span>' : '') + '</div>' +
-    '<div class="body">' + esc(text) + '</div>';
-  log.appendChild(div);
-  log.scrollTop = log.scrollHeight;
-}
-
-async function sendChat(presetText) {
-  const input = $('#chat-input');
-  const send = $('#chat-send');
-  const question = String(presetText != null ? presetText : input.value).trim();
-  if (!question) {
-    return;
-  }
-  const mode = $('#chat-mode').value;
-  state.messages.push({ role: 'user', mode, text: question, at: new Date().toISOString() });
-  addMessage('user', question);
-  send.disabled = true;
-  addMessage('assistant', 'Отправляю запрос модели… Обычно ответ приходит за 2–5 секунд.');
-  const msgEl = $('#chat-log').lastElementChild;
-  msgEl.classList.add('pending');
-  const placeholder = msgEl.querySelector('.body');
-  try {
-    const r = await api('/api/chat', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        mode,
-        question,
-        history: state.messages.slice(-6),
-        student: studentNameSafe(),
-        group: studentGroupSafe(),
-        manualFixed: state.manualFixed,
-      }),
-    });
-    msgEl.classList.remove('pending');
-    placeholder.textContent = r.answer;
-    const tag = r.stub ? 'Демонстрационный режим' : 'модель · ' + (r.model || '');
-    const who = msgEl.querySelector('.who');
-    who.innerHTML = 'ИИ-лаборант · <span class="tag' + (r.stub ? '' : ' ok') + '">' + esc(tag) + '</span>';
-    if (Array.isArray(r.sources) && r.sources.length) {
-      const src = document.createElement('div');
-      src.className = 'hint';
-      src.textContent = 'Источники базы знаний: ' + r.sources.map((s) => s.source).join('; ');
-      msgEl.appendChild(src);
-    }
-    if (!r.stub && Array.isArray(r.unknownSources) && r.unknownSources.length) {
-      const warn = document.createElement('div');
-      warn.className = 'warnline';
-      warn.textContent = 'Внимание: ответ ссылается на источник вне базы знаний: ' + r.unknownSources.join(', ');
-      msgEl.appendChild(warn);
-    }
-    if (r.fallback) {
-      const retry = document.createElement('button');
-      retry.className = 'ghost';
-      retry.textContent = 'Повторить запрос';
-      retry.addEventListener('click', () => sendChat(question));
-      msgEl.appendChild(retry);
-      logEvent('chat_error', { mode, error: r.error || '' });
-    }
-    if (presetText == null) input.value = '';
-    state.messages.push({
-      role: 'assistant',
-      mode,
-      text: r.answer,
-      stub: r.stub,
-      fallback: Boolean(r.fallback),
-      sources: (r.sources || []).map((s) => s.source),
-      at: new Date().toISOString(),
-    });
-  } catch (e) {
-    msgEl.classList.remove('pending');
-    placeholder.textContent = 'Не удалось получить ответ: ' + e.message;
-    const retry = document.createElement('button');
-    retry.className = 'ghost';
-    retry.textContent = 'Повторить запрос';
-    retry.addEventListener('click', () => sendChat(question));
-    msgEl.appendChild(retry);
-    // Вопрос не теряется: если он не был предустановлен, оставляем его в поле ввода.
-    if (presetText == null && !input.value.trim()) input.value = question;
-    logEvent('chat_error', { mode, error: e.message });
-  } finally {
-    send.disabled = false;
-  }
-}
-
-// --- прочее ---------------------------------------------------------------
-function studentName() {
-  const v = $('#student-name').value.trim();
-  if (!v) {
-    throw new Error('Укажите фамилию и имя в левой панели — запись сохраняется под студентом');
-  }
-  return v;
-}
-
-function studentGroup() {
-  return $('#student-group').value.trim();
-}
-
-function studentNameSafe() {
-  try { return $('#student-name').value.trim(); } catch { return ''; }
-}
-
-function studentGroupSafe() {
-  try { return $('#student-group').value.trim(); } catch { return ''; }
-}
-
-const RENDERERS = {
-  theory: () => renderTheory('theory'),
-  assignment: () => renderTheory('assignments'),
-  help: renderHelp,
-  check: renderCheck,
-  knowledge: renderKnowledge,
-  results: renderResults,
-};
-
-async function openSection(name) {
-  state.section = name;
-  document.querySelectorAll('.nav-btn').forEach((b) => b.classList.toggle('is-active', b.dataset.section === name));
-  content().innerHTML = '<p class="hint">Загрузка раздела…</p>';
-  try {
-    await RENDERERS[name]();
-    content().insertAdjacentHTML('afterbegin', renderRoute(name));
-    content().querySelectorAll('.route-step').forEach((b) => {
-      b.addEventListener('click', () => openSection(b.dataset.go));
-    });
-    logEvent('section', { name });
-  } catch (e) {
-    content().innerHTML = '<h2>Раздел недоступен</h2><p class="hint">' + esc(e.message) + '</p>';
-  }
-}
-
-function init() {
-  document.querySelectorAll('.nav-btn').forEach((b) => b.addEventListener('click', () => openSection(b.dataset.section)));
-  $('#chat-send').addEventListener('click', () => sendChat());
-  $('#chat-simple').addEventListener('click', () => {
-    $('#chat-mode').value = 'theory';
-    const topic = $('#chat-input').value.trim();
-    sendChat('Объясни проще' + (topic ? ': ' + topic : ' основной метод — линейную интерполяцию'));
-  });
-  $('#chat-find').addEventListener('click', () => {
-    openSection('theory');
-    setTimeout(() => {
-      const q = $('#book-q');
-      if (q) {
-        q.focus();
-        q.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      }
-    }, 300);
-  });
-  $('#chat-input').addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-      e.preventDefault();
-      sendChat();
-    }
-  });
-  addMessage(
-    'assistant',
-    'Здравствуйте. Я лаборант по этому кейсу: объясняю теорию, выдаю шаги задания, помогаю разобраться и проверяю ' +
-      'ваше обоснование. Готовых чисел и контрольных значений я не сообщаю — расчёт остаётся за вами. Выберите режим справа и задайте вопрос.'
-  );
-  loadStatus();
-  openSection('theory');
-  logEvent('load', { ua: navigator.userAgent.slice(0, 80) });
-}
-
-document.addEventListener('DOMContentLoaded', init);
-
+init();

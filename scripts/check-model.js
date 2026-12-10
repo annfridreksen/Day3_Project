@@ -9,13 +9,15 @@
 const { makeConfig, callModel } = require('../server.js');
 
 async function main() {
-  const cfg = makeConfig();
+  const cfg = makeConfig({ maxRetries: 0 });
   console.log('baseUrl : ' + cfg.baseUrl);
   console.log('model   : ' + cfg.model);
-  console.log('ключ    : ' + (cfg.apiKey ? 'задан в .env (значение не выводится)' : 'НЕ ЗАДАН — заполните TRAINING_API_KEY в .env'));
+  console.log('режим   : ' + (cfg.localEndpoint ? 'локальная модель (ключ необязателен)' : 'удалённая модель'));
+  console.log('ключ    : ' + (cfg.apiKey ? 'задан (значение не выводится)' : 'не задан'));
 
-  if (!cfg.apiKey) {
-    console.log('Итог    : реальный запрос невозможен без ключа API.');
+  if (cfg.stub) {
+    console.log('Итог    : ' + (cfg.stubForced ? 'включён LAB_STUB=true. Для проверки модели задайте LAB_STUB=false.'
+      : 'для удалённого сервиса нужен ключ на сервере; локальная Ollama работает без ключа.'));
     process.exitCode = 2;
     return;
   }

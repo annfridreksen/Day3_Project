@@ -1,152 +1,277 @@
 'use strict';
-/*
- * Проверки каркаса (шаг 2): сервер поднимается на свободном порту,
- * запросы идут по HTTP. Реальный API модели не вызывается.
- * Запуск: npm test
- */
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+const { createServer, safeJoin, readKind, listKind, restoreProfile, parseLabCsv, compareManual } = require('../server');
 
-// Тесты каркаса не должны обращаться к внешнему API: принудительный деморежим.
-process.env.LAB_STUB = 'true';
-
-const { createServer } = require('../server.js');
-
-let server;
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'lab-session-tests-'));
+let app;
 let base;
 
-test.before(async () => {
-  server = createServer();
-  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
-  base = 'http://127.0.0.1:' + server.address().port;
-});
-
-test.after(() => {
-  if (server) server.close();
-});
-
-async function getJson(url) {
-  const res = await fetch(base + url);
-  return { status: res.status, data: await res.json() };
+async function start() {
+  app = createServer({ resultsDir: scratch, stub: true, apiKey: '' });
+  await new Promise((resolve) => app.listen(0, '127.0.0.1', resolve));
+  base = 'http://127.0.0.1:' + app.address().port;
 }
-
-async function postJson(url, body) {
-  const res = await fetch(base + url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+async function stop() {
+  app.closeAllConnections();
+  await new Promise((resolve) => app.close(resolve));
+}
+async function request(url, body, method = body === undefined ? 'GET' : 'POST') {
+  const res = await fetch(base + url, body === undefined ? {} : {
+    method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
   });
-  return { status: res.status, data: await res.json() };
+  return { status: res.status, data: await res.json(), res };
+}
+async function session(studentName = 'Иванова Анна Сергеевна') {
+  const result = await request('/api/sessions', { studentName, group: 'ИУ4-41Б', timezone: 'Europe/Moscow' });
+  assert.equal(result.status, 201);
+  return result.data.session;
+}
+const manual = { a1: '-30', v1: '0,625', a2: '30', v2: '0,625', justification: 'Использовала две известные точки и формулу линейной интерполяции.' };
+async function patch(s, body) {
+  return request('/api/sessions/' + s.id, body, 'PATCH');
 }
 
-test('T-01 главная страница отдаётся', async () => {
-  const res = await fetch(base + '/');
-  assert.equal(res.status, 200);
-  const html = await res.text();
-  assert.match(html, /Интеллектуальный лаборант/);
-  assert.match(html, /Помощник рядом/);
-  assert.match(html, /Дополнение знаний/);
-  assert.match(html, /1\. Разобраться/);
-});
+test.before(start);
+test.after(async () => { await stop(); fs.rmSync(scratch, { recursive: true, force: true }); });
 
-test('T-02 стили и скрипт доступны', async () => {
-  for (const f of ['/styles.css', '/app.js']) {
-    const res = await fetch(base + f);
-    assert.equal(res.status, 200, 'не отдан ' + f);
+test('страница, стили и скрипт доступны; нет секретов в браузерных файлах', async () => {
+  for (const file of ['/', '/app.js', '/styles.css']) {
+    const res = await fetch(base + file);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+    const text = await res.text();
+    assert.ok(text.length > 100);
+    assert.ok(!/TRAINING_API_KEY\s*[:=]/.test(text));
+    assert.ok(!/(?:localStorage|sessionStorage)\.(?:setItem|\w+)\([^\n]*(?:api.?key|secret|token)/i.test(text));
+    if (file === '/') assert.match(text, /<!doctype html>/i);
   }
 });
 
-test('T-03 статус сообщает модель, деморежим и наличие ключа, но не сам ключ', async () => {
-  const { status, data } = await getJson('/api/status');
-  assert.equal(status, 200);
-  assert.equal(data.ok, true);
-  assert.equal(data.model, 'deepseek-v4.1-flash');
-  assert.match(data.baseUrl, /^https:\/\//);
-  assert.equal(typeof data.apiConfigured, 'boolean');
-  const text = JSON.stringify(data);
-  assert.ok(!/TRAINING_API_KEY\s*=/.test(text), 'в ответе не должно быть содержимого ключа');
-  assert.ok(!/sk-/.test(text), 'в ответе не должно быть похожего на ключ значения');
-});
-
-test('T-04 открытые разделы перечисляются, закрытая методика не отдаётся', async () => {
-  const theory = await getJson('/api/content?kind=theory');
-  assert.equal(theory.status, 200);
-  assert.ok(theory.data.items.length >= 3, 'ожидались материалы теории');
-  const assign = await getJson('/api/content?kind=assignments');
-  assert.ok(assign.data.items.length >= 1, 'ожидалось задание');
-
-  for (const p of ['/methodology/reference-answers.md', '/methodology/sources.md', '/methodology']) {
-    const res = await fetch(base + p);
-    assert.equal(res.status, 404, 'закрытый адрес открыт: ' + p);
-  }
-});
-
-test('T-05 материал читается по имени, попытка выйти из каталога отклоняется', async () => {
-  const ok = await getJson('/api/content/read?kind=theory&file=02-lineynaya-interpolyaciya.md');
-  assert.equal(ok.status, 200);
-  assert.match(ok.data.text, /Интерполяция/);
-
-  const bad = await fetch(base + '/api/content/read?kind=theory&file=..%2F..%2F.env');
-  assert.ok(bad.status >= 400, 'запрос вне каталога должен быть отклонён');
-});
-
-test('T-06 диалог отвечает в деморежиме и не раскрывает значения', async () => {
-  const { status, data } = await postJson('/api/chat', { mode: 'theory', question: 'Что такое ДН?' });
+test('status: деморежим виден, ключ и сведения о студентах не выдаются', async () => {
+  const { status, data } = await request('/api/status');
   assert.equal(status, 200);
   assert.equal(data.stub, true);
-  assert.match(data.answer, /Деморежим/);
-  assert.ok(!data.answer.includes('0,625'), 'в ответе не должно быть контрольного значения');
-
-  const review = await postJson('/api/chat', { mode: 'review', question: 'Проверь обоснование' });
-  assert.equal(review.data.mode, 'review');
-  const unknown = await postJson('/api/chat', { mode: 'нечто', question: 'x' });
-  assert.equal(unknown.data.mode, 'free');
+  assert.equal(data.ok, true);
+  assert.ok(!Object.hasOwn(data, 'apiKey'));
+  assert.ok(!Object.hasOwn(data, 'sessions'));
 });
 
-test('T-07 сведение сохраняется только с источником', async () => {
-  const bad = await postJson('/api/knowledge', { title: 'Формула', text: 'P=cos2', source: '' });
-  assert.equal(bad.status, 400, 'без источника сведение не должно сохраняться');
-
-  const good = await postJson('/api/knowledge', {
-    title: 'Проверка формулы',
-    text: 'Нормировка делит на максимум',
-    source: 'конспект, стр. 12',
-    addedBy: 'тест',
-  });
-  assert.equal(good.status, 201);
-  assert.equal(good.data.item.verified, false);
-  assert.match(good.data.item.status, /не проверено/);
-  const list = await getJson('/api/knowledge');
-  assert.ok(list.data.count >= 1);
-});
-
-test('T-08 результат сохраняется в файл и попадает в список', async () => {
-  const bad = await postJson('/api/results', { student: '', payload: {} });
-  assert.equal(bad.status, 400, 'без фамилии результат не сохраняется');
-
-  const good = await postJson('/api/results', {
-    student: 'Тестовый Студент',
-    group: 'ИУ4-41Б',
-    section: 'ручной расчёт',
-    payload: { v1: 'проверка' },
-  });
-  assert.equal(good.status, 201);
-  assert.match(good.data.saved.file, /^res-\d{8}-\d{6}-[0-9a-f]{4}\.json$/);
-  const saved = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'results', good.data.saved.file), 'utf8'));
-  assert.equal(saved.student, 'Тестовый Студент');
-  const list = await getJson('/api/results');
-  assert.ok(list.data.count >= 1);
-});
-
-test('T-09 ключа нет ни в одном отдаваемом браузеру файле', async () => {
-  for (const f of ['/app.js', '/index.html', '/styles.css']) {
-    const res = await fetch(base + f);
-    const text = await res.text();
-    assert.ok(!/TRAINING_API_KEY/.test(text), 'упоминание секрета в ' + f);
-    assert.ok(!/sessionStorage/.test(text), 'sessionStorage использовать запрещено: ' + f);
-    assert.ok(!/localStorage/.test(text), 'localStorage использовать запрещено: ' + f);
+test('открытые источники читаются; methodology и обходы пути закрыты', async () => {
+  const content = await request('/api/content?kind=theory');
+  assert.ok(content.data.items.length >= 3);
+  const doc = await request('/api/content/read?kind=theory&file=02-lineynaya-interpolyaciya.md');
+  assert.equal(doc.status, 200);
+  assert.match(doc.data.text, /интерполяц/i);
+  for (const url of ['/methodology', '/methodology/sources.md', '/results', '/.env',
+    '/api/content/read?kind=theory&file=..%2F..%2F.env', '/api/content/read?kind=theory&file=sources%2Ffragments.json']) {
+    assert.ok((await fetch(base + url)).status >= 400, url);
   }
+  const kb = (await request('/api/kb')).data.items;
+  assert.ok(kb.every((item) => !item.id.startsWith('methodology/')));
+  for (const item of kb.filter((item) => item.kind === 'knowledge')) {
+    assert.match(item.id, /^knowledge\/teacher\//);
+    assert.equal((await request('/api/content/read?kind=knowledge&file=' + encodeURIComponent(item.file))).status, 200);
+  }
+});
+
+test('safeJoin запрещает симлинк наружу и чтение скрытого файла', () => {
+  const inside = path.join(scratch, 'inside');
+  fs.mkdirSync(inside);
+  const outside = path.join(scratch, 'private.txt');
+  fs.writeFileSync(outside, 'private');
+  fs.symlinkSync(outside, path.join(inside, 'link.txt'));
+  assert.throws(() => safeJoin(inside, 'link.txt'), /Недопустимое/);
+  assert.throws(() => safeJoin(inside, '../private.txt'), /Недопустимое/);
+  assert.throws(() => safeJoin(inside, '.env'), /Недопустимое/);
+});
+
+test('сессия получает UUID, серверное время и календарную дату выбранного часового пояса', async () => {
+  const before = Date.now();
+  const { data } = await request('/api/sessions', { studentName: 'Иванова Анна', timezone: 'Europe/Moscow',
+    labDate: '1900-01-01', createdAt: '1900-01-01', submittedAt: '1900-01-01', status: 'submitted' });
+  const s = data.session;
+  assert.match(s.id, /^[a-f0-9-]{36}$/);
+  assert.ok(Date.parse(s.createdAt) >= before && Date.parse(s.createdAt) <= Date.now());
+  assert.notEqual(s.labDate, '1900-01-01');
+  assert.equal(s.submittedAt, null);
+  assert.equal(s.status, 'in_progress');
+  assert.equal((await request('/api/sessions/' + s.id)).data.session.createdAt, s.createdAt);
+  assert.equal((await request('/api/sessions', { studentName: '' })).status, 400);
+  assert.equal((await request('/api/sessions', { studentName: 'Анна', timezone: 'invalid' })).status, 400);
+});
+
+test('студенты с одинаковыми ФИО не видят чужие материалы, расчёты и журналы', async () => {
+  const a = await session('Одинаковые ФИО');
+  const b = await session('Одинаковые ФИО');
+  await request('/api/knowledge', { sessionId: a.id, title: 'Уникальный материал А', text: 'Текст студента А', source: 'Конспект А' });
+  await patch(a, { manual });
+  assert.equal((await request('/api/lab/restore', { sessionId: a.id })).status, 200);
+  assert.equal((await request('/api/knowledge?sessionId=' + a.id)).data.count, 1);
+  assert.equal((await request('/api/knowledge?sessionId=' + b.id)).data.count, 0);
+  for (const endpoint of ['/api/knowledge', '/api/results', '/api/journal']) {
+    assert.equal((await request(endpoint)).status, 400, endpoint);
+  }
+  assert.equal((await request('/api/sessions')).status, 404);
+  const bypass = await request('/api/lab/restore', { sessionId: b.id, student: a.studentName, manualFixed: true, manual });
+  assert.equal(bypass.status, 409);
+  const journal = (await request('/api/journal?sessionId=' + b.id)).data.items;
+  assert.ok(journal.every((entry) => entry.event !== 'calculation'));
+});
+
+test('материал без источника не сохраняется; неполный ручной ввод остаётся черновиком', async () => {
+  const s = await session();
+  assert.equal((await request('/api/knowledge', { sessionId: s.id, title: 'Формула', text: 'Текст', source: '' })).status, 400);
+  const saved = await patch(s, { manual: { a1: '-30', v1: '0,6' } });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.session.manual.v1, '0,6');
+  assert.equal(saved.data.session.manualSavedAt, null);
+  assert.equal((await request('/api/lab/restore', { sessionId: s.id })).status, 409);
+  const withoutReason = await patch(s, { manual: { ...manual, justification: '   ' } });
+  assert.equal(withoutReason.status, 200);
+  assert.equal(withoutReason.data.session.manualSavedAt, null);
+  const blocked = await request('/api/lab/restore', { sessionId: s.id });
+  assert.equal(blocked.status, 409);
+  assert.match(blocked.data.error, /обоснование/);
+  assert.equal((await fetch(base + '/api/sessions/' + s.id + '/report')).status, 200);
+});
+
+test('сдача, HTML с ФИО/датой/диалогом/расчётами и защита от HTML-инъекций', async () => {
+  const s = await session('Иванова Анна <script>alert(1)</script>');
+  assert.equal((await request('/api/sessions/' + s.id + '/submit', {})).status, 409);
+  await patch(s, { manual: { ...manual, v2: '0,6' } });
+  await request('/api/lab/restore', { sessionId: s.id });
+  assert.equal((await request('/api/sessions/' + s.id + '/submit', {})).status, 409);
+  await patch(s, { conclusion: 'Интерполяция отличается от гладкой кривой. <img src=x onerror=alert(1)>' });
+  const chat = await request('/api/chat', { sessionId: s.id, mode: 'theory', question: 'Что такое линейная интерполяция?' });
+  assert.equal(chat.data.session.dialog.length, 2);
+  assert.equal(chat.data.session.dialog[1].provenance.kind, 'offline');
+  assert.ok(chat.data.session.materials.length > 0);
+  const before = Date.now();
+  const sent = await request('/api/sessions/' + s.id + '/submit', {});
+  assert.equal(sent.status, 200);
+  assert.ok(sent.data.session.revision > chat.data.session.revision);
+  assert.ok(Date.parse(sent.data.submittedAt) >= before);
+  assert.equal(sent.data.session.calculation.comparison.allCorrect, false);
+  const report = await fetch(base + '/api/sessions/' + s.id + '/report');
+  const html = await report.text();
+  assert.equal(report.status, 200);
+  assert.match(report.headers.get('content-disposition'), /filename\*=UTF-8''/);
+  assert.ok(decodeURIComponent(report.headers.get('content-disposition')).includes('Иванова_Анна'));
+  assert.ok(html.includes('Иванова Анна &lt;script&gt;'));
+  assert.ok(html.includes(s.labDate));
+  assert.match(html, /Передано ИИ-ассистенту/);
+  assert.match(html, /Что такое линейная интерполяция/);
+  assert.match(html, /0,625/);
+  assert.match(html, /0,125/);
+  assert.match(html, /Есть расхождения/);
+  assert.match(html, /не означает отправку преподавателю/);
+  assert.match(html, /<svg/);
+  assert.ok(!/<script\b|<img\b/i.test(html));
+  assert.ok(!html.includes('src="http'));
+  const repeat = await request('/api/sessions/' + s.id + '/submit', {});
+  assert.equal(repeat.data.submittedAt, sent.data.submittedAt);
+  assert.equal(repeat.data.session.revision, sent.data.session.revision);
+  assert.equal(repeat.data.session.updatedAt, sent.data.session.updatedAt);
+  const same = await patch(s, { conclusion: sent.data.session.conclusion });
+  assert.equal(same.data.session.submittedAt, sent.data.submittedAt);
+  const revision = await patch(s, { conclusion: 'Изменённый вывод' });
+  assert.equal(revision.data.session.submittedAt, null);
+  assert.equal(revision.data.session.status, 'in_progress');
+  assert.equal(revision.data.session.submissions.length, 1);
+  assert.match(await (await fetch(base + '/api/sessions/' + s.id + '/report')).text(), /Черновик/);
+});
+
+test('JSON восстанавливает работу с новым UUID; поддельные результаты и сдача не принимаются', async () => {
+  const s = await session();
+  await patch(s, { manual, conclusion: 'Мой вывод' });
+  await request('/api/lab/restore', { sessionId: s.id });
+  await request('/api/chat', { sessionId: s.id, question: 'Что такое ДН?' });
+  await request('/api/sessions/' + s.id + '/submit', {});
+  const backup = (await request('/api/sessions/' + s.id + '/export')).data;
+  backup.session.calculation.result.points[0].power = 9999;
+  backup.session.materials[0].text = 'FAKE_TEACHER_CONTENT';
+  const imported = await request('/api/sessions/import', backup);
+  assert.equal(imported.status, 201);
+  const copy = imported.data.session;
+  assert.notEqual(copy.id, s.id);
+  assert.equal(copy.submittedAt, null);
+  assert.equal(copy.conclusion, 'Мой вывод');
+  assert.equal(copy.calculation.result.points[0].power, 0);
+  assert.equal(copy.dialog[1].provenance.kind, 'imported');
+  assert.ok(copy.materials.every((item) => item.text !== 'FAKE_TEACHER_CONTENT'));
+  assert.equal((await request('/api/sessions/import', { session: { schemaVersion: 999 } })).status, 400);
+});
+
+test('перезапуск сервера сохраняет сессию по UUID, без склейки по имени', async () => {
+  const s = await session();
+  await patch(s, { conclusion: 'Сохраняется после перезапуска' });
+  await stop();
+  await start();
+  assert.equal((await request('/api/sessions/' + s.id)).data.session.conclusion, 'Сохраняется после перезапуска');
+  const another = await session(s.studentName);
+  assert.notEqual(another.id, s.id);
+  assert.equal(another.conclusion, '');
+});
+
+test('повреждённый JSON, слишком большой запрос и чужой Origin отклоняются корректно', async () => {
+  const invalid = await fetch(base + '/api/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{bad' });
+  assert.equal(invalid.status, 400);
+  assert.equal((await request('/api/sessions', { studentName: 'X'.repeat(70000) })).status, 413);
+  const cross = await fetch(base + '/api/sessions', { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://other.invalid' }, body: '{}' });
+  assert.equal(cross.status, 403);
+  assert.equal((await fetch(base + '/%ZZ')).status, 400);
+});
+
+test('ядро: исходные точки неизменны, последовательные пропуски используют известные границы', () => {
+  const r = restoreProfile(fs.readFileSync(path.join(__dirname, '..', 'assignments', 'input.csv'), 'utf8'));
+  assert.deepEqual(r.gaps, [-30, 30]);
+  assert.deepEqual(r.restored.map((p) => p.value), [0.625, 0.625]);
+  assert.ok(Math.abs(r.maxError - 0.125) < 1e-12);
+  assert.deepEqual(r.known.map((p) => [p.angle, p.power]), [[-90, 0], [-60, 0.25], [0, 1], [60, 0.25], [90, 0]]);
+  const r2 = restoreProfile('angle_deg;power\n0;0\n10;—\n20;—\n30;0,9');
+  assert.ok(Math.abs(r2.restored[0].value - 0.3) < 1e-12);
+  assert.ok(Math.abs(r2.restored[1].value - 0.6) < 1e-12);
+  assert.deepEqual(r2.restored[1].between, [0, 30]);
+  assert.doesNotThrow(() => restoreProfile('angle_deg;power\n-90;0\n0;—\n90;0'));
+  for (const angle of [-90.01, 90.01, 180]) {
+    assert.throws(() => restoreProfile('angle_deg;power\n-90;0\n0;—\n' + angle + ';0'), /вне учебного сектора/);
+  }
+});
+
+test('ядро отклоняет края, дубликаты, hex, Infinity и повреждённые строки', () => {
+  for (const csv of ['', 'a;b\n0;0\n1;1', 'angle_deg;power\n0;—\n10;0,2\n20;1',
+    'angle_deg;power\n0;0\n0;1', 'angle_deg;power\n0x10;0\n20;1', 'angle_deg;power\n0;Infinity\n20;1',
+    'angle_deg;power\n0;0\n20;1,5', 'angle_deg;power\n0;0;extra\n20;1', 'angle_deg;power\n0;0\n20']) {
+    assert.throws(() => restoreProfile(csv), /./, csv);
+  }
+  assert.throws(() => parseLabCsv('angle_deg;power\n0;0\nx;1'), /угол/);
+});
+
+test('сравнение не принимает один ответ, повтор или неизвестный угол за полный правильный расчёт', () => {
+  const r = restoreProfile(fs.readFileSync(path.join(__dirname, '..', 'assignments', 'input.csv'), 'utf8'));
+  assert.equal(compareManual(r, manual).allCorrect, true);
+  assert.equal(compareManual(r, { a1: '-30', v1: '0,625' }).allCorrect, false);
+  assert.equal(compareManual(r, { ...manual, a2: '-30' }).allCorrect, false);
+  assert.equal(compareManual(r, { ...manual, a2: '25' }).allCorrect, false);
+  assert.equal(compareManual(r, { ...manual, v2: '0x1' }).allCorrect, false);
+  assert.equal(compareManual(r, null).allCorrect, null);
+});
+
+test('поиск, учебник и темы доступны без закрытой methodology', async () => {
+  const hit = (await request('/api/search?q=' + encodeURIComponent('теорема перемножения'))).data;
+  assert.ok(hit.results.length >= 1);
+  assert.equal(hit.results[0].page, 201);
+  assert.equal((await request('/api/search?q=' + encodeURIComponent('криостат сверхпроводимость'))).data.count, 0);
+  const book = (await request('/api/book/info')).data;
+  assert.match(book.title, /антенн/i);
+  assert.equal((await fetch(base + book.cover)).status, 200);
+  if (book.pdfUrl) assert.equal((await fetch(base + book.pdfUrl)).status, 200);
+  assert.ok(Array.isArray((await request('/api/topics')).data.topics));
+  assert.ok(listKind('theory').every((item) => item.file.endsWith('.md')));
+  assert.throws(() => readKind('theory', '../../.env'), /Недопустимое/);
 });
