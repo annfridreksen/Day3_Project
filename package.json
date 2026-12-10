@@ -1,0 +1,15 @@
+{
+  "name": "intelligent-lab-assistant",
+  "version": "0.3.0",
+  "private": true,
+  "description": "Интеллектуальный лаборант (шаг 3): диалог с моделью DeepSeek, база знаний преподавателя, деморежим-резерв. HTML, CSS, JavaScript, Node.js без внешних зависимостей",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/",
+    "check:model": "node scripts/check-model.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
