@@ -2,7 +2,10 @@
 
 // В браузере сохраняется только идентификатор занятия. Ключ модели остаётся на сервере.
 const SESSION_KEY = 'antenna-lab.session.v2';
-const state = { step: 'learn', topic: 'pattern', topics: [], book: null, lab: null, status: null, session: null, sending: false, operation: false, saveJobs: 0, saveTimer: null, savePromise: Promise.resolve(), draft: {}, pending: {}, toastTimer: null };
+const APP_VERSION = '0.4.1';
+const API_VERSION = 2;
+const UPDATE_HELP = 'Страница и сервер разных версий. Остановите прежний запуск лабораторной через Ctrl+C, снова откройте start-lab.cmd и обновите страницу через Ctrl+F5. Ваши сохранённые результаты останутся в папке проекта.';
+const state = { step: 'learn', topic: 'pattern', topics: [], book: null, lab: null, status: null, compatible: false, compatibilityError: '', session: null, sending: false, operation: false, saveJobs: 0, saveTimer: null, savePromise: Promise.resolve(), draft: {}, pending: {}, toastTimer: null };
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const number = (v, digits = 4) => v !== null && v !== undefined && v !== '' && Number.isFinite(Number(v)) ? Number(v).toLocaleString('ru-RU', {maximumFractionDigits: digits}) : '—';
@@ -39,6 +42,7 @@ function markdown(src) {
   }closeList();closeTable();if(code)out+='</pre>';return out;
 }
 async function api(url, options={}) {
+  if(['POST','PATCH'].includes(options.method)&&!state.compatible)throw new Error(state.compatibilityError||(state.status?UPDATE_HELP:'Дождитесь подключения к приложению. Если оно не отвечает, проверьте окно запуска и обновите страницу.'));
   let res;
   try { res=await fetch(url,options); } catch { throw new Error('Нет связи с приложением. Оставьте окно запуска открытым и повторите действие. Введённые данные сохранены на экране.'); }
   let data;try{data=await res.json();}catch{throw new Error('Не удалось прочитать ответ приложения. Повторите действие.');}
@@ -64,7 +68,7 @@ function setSession(s, replace=false) {
   $('#session-label').textContent=s.studentName;$('#session-label').title=s.studentName+(s.group?' · '+s.group:'');
   renderSaveState();return true;
 }
-function requireSession(){if(state.session)return true;$('#identity-card').hidden=false;$('#student-name').focus();$('#identity-card').scrollIntoView({behavior:'smooth',block:'center'});showError('#identity-error','Введите ФИО и нажмите «Начать работу». Это нужно для сохранения вашей сессии.');return false;}
+function requireSession(){if(!state.compatible){$('#identity-card').hidden=false;showError('#identity-error',state.status?UPDATE_HELP:'Приложение ещё не подключено. Проверьте окно запуска и обновите страницу.');return false;}if(state.session)return true;$('#identity-card').hidden=false;$('#student-name').focus();$('#identity-card').scrollIntoView({behavior:'smooth',block:'center'});showError('#identity-error','Введите ФИО и нажмите «Начать работу». Это нужно для сохранения вашей сессии.');return false;}
 function collectDraft(){
   for(const name of ['taskStatement','justification','v1','v2','conclusion']){const el=$('#field-'+name);if(el)state.draft[name]=el.value;}
 }
@@ -242,6 +246,8 @@ function help(){
   $('#material-dialog').showModal();
 }
 
+// Не подключаем обработчики к старой разметке: её поля имеют другой контракт.
+if(document.documentElement.dataset.appVersion===APP_VERSION&&$('#identity-form')&&$('#chat-form')&&$('#import-file')){
 $('#identity-form').addEventListener('submit',async e=>{
   e.preventDefault();showError('#identity-error','');const b=$('#start-session');b.disabled=true;
   try{const r=await api('/api/sessions',post({studentName:$('#student-name').value.trim(),group:$('#student-group').value.trim(),topic:state.topic,timezone:Intl.DateTimeFormat().resolvedOptions().timeZone}));setSession(r.session);state.draft={};renderContent();renderMessages();toast('Занятие началось. Ваши результаты будут сохраняться.');}
@@ -304,9 +310,25 @@ window.addEventListener('beforeunload',e=>{if(state.sending||state.operation||st
 async function init(){
   const results=await Promise.allSettled([api('/api/status'),api('/api/topics'),api('/api/book/info'),api('/api/lab')]);
   for(let i=0;i<results.length;i++){const r=results[i];if(r.status!=='fulfilled')continue;if(i===0)state.status=r.value;if(i===1)state.topics=r.value.topics||r.value.items||[];if(i===2)state.book=r.value;if(i===3)state.lab=r.value;}
+  state.compatible=state.status?.apiVersion===API_VERSION&&document.documentElement.dataset.appVersion===APP_VERSION;
+  $('#start-session').disabled=!state.compatible;$('#import-session').disabled=!state.compatible;$('#chat-send').disabled=!state.compatible;
+  if(!state.compatible){
+    renderContent();renderMessages();
+    showError('#identity-error',state.status?UPDATE_HELP:'Приложение не отвечает. Проверьте, что окно запуска остаётся открытым, и обновите страницу.');
+    $('#assistant-state').textContent=state.status?'Обновите приложение по подсказке выше':'Нет связи с приложением';
+    return;
+  }
   updateAssistantStatus();
   const id=remembered();if(id){try{const r=await api('/api/sessions/'+encodeURIComponent(id));setSession(r.session);state.topic=r.session.topic||state.topic;}catch(e){remember(null);if(e.status!==404)toast('Предыдущее занятие сейчас недоступно. Его можно продолжить из JSON-файла.');}}
   renderContent();renderMessages();
   if(!state.status){showError('#identity-error','Приложение не отвечает. Проверьте, что окно запуска остаётся открытым, и обновите страницу.');$('#assistant-state').textContent='Нет связи с приложением';}
 }
 init();
+}else{
+  state.compatibilityError=UPDATE_HELP;
+  let banner=$('#identity-error');
+  if(!banner){banner=document.createElement('section');banner.id='identity-error';document.body.prepend(banner);}
+  banner.hidden=false;banner.setAttribute('role','alert');banner.textContent=UPDATE_HELP;
+  Object.assign(banner.style,{padding:'20px',margin:'16px',border:'2px solid #a34919',background:'#fff4e5',color:'#572f18',font:'17px/1.5 system-ui,sans-serif'});
+  document.querySelectorAll('button,input,textarea,select').forEach(el=>{el.disabled=true;});
+}

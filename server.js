@@ -42,7 +42,7 @@ const MAX_QUESTION = 4000;
 const HISTORY_LIMIT = 8;
 const KB_MAX_CHARS = 9000;
 const KB_LIMIT = 3;
-const VERSION = '0.4.0';
+const VERSION = '0.4.1';
 
 // --- конфигурация: только серверная сторона -------------------------------
 function loadEnv(file) {
@@ -467,7 +467,7 @@ function studentKnowledgeForPrompt(session) {
       (k) =>
         '- «' + String(k.title || 'без названия').slice(0, 120) + '»: ' +
         String(k.text).replace(/\s+/g, ' ').slice(0, 400) +
-        ' (источник: ' + String(k.source).slice(0, 200) + '; добавил: ' + String(k.addedBy || 'студент') +
+        ' (источник: ' + String(k.source).slice(0, 200) +
         '; статус: не проверено преподавателем)'
     );
 }
@@ -1158,7 +1158,13 @@ async function handle(req, res, cfg, store, busy) {
   const url = new URL(req.url, 'http://127.0.0.1');
   const p = decodeURIComponent(url.pathname);
   const sessionPath = p.match(/^\/api\/sessions\/([^/]+)(?:\/(report|export|submit))?$/);
-  const sessionFrom = (body = {}) => store.read(body.sessionId || req.headers['x-session-id'] || url.searchParams.get('sessionId'));
+  const sessionFrom = (body = {}) => {
+    const id = body.sessionId ?? req.headers['x-session-id'] ?? url.searchParams.get('sessionId');
+    if (id === undefined || id === null || id === '') {
+      throw fail('Начните занятие: введите ФИО и нажмите «Начать работу». Если этой кнопки нет, после обновления и перезапуска приложения обновите страницу сочетанием Ctrl+F5.', 409);
+    }
+    return store.read(id);
+  };
 
   if (['POST', 'PATCH'].includes(req.method)) {
     if (req.headers.origin && new URL(req.headers.origin).host !== req.headers.host) throw fail('Запрос с другого сайта отклонён', 403);
@@ -1192,6 +1198,7 @@ async function handle(req, res, cfg, store, busy) {
       sendJson(res, 200, {
         ok: true,
         version: VERSION,
+        apiVersion: 2,
         model: cfg.model,
         baseUrl: cfg.baseUrl,
         stub: cfg.stub,
@@ -1201,8 +1208,8 @@ async function handle(req, res, cfg, store, busy) {
         fallbackAvailable: true,
         knowledgeBaseCount: listTeacherKnowledge().length,
         note: cfg.stub ? 'Деморежим: встроенная справка из материалов курса.'
-          : cfg.localEndpoint ? 'Подключена локальная модель. При недоступности будет показана встроенная справка.'
-          : 'Подключена модель. При недоступности будет показана встроенная справка.',
+          : cfg.localEndpoint ? 'Настроено подключение к локальной модели. Доступность не проверена. При недоступности будет показана встроенная справка.'
+          : 'Настроено подключение к модели. Доступность не проверена. При недоступности будет показана встроенная справка.',
       });
       return;
     }
@@ -1346,7 +1353,7 @@ async function handle(req, res, cfg, store, busy) {
     }
     if (req.method !== 'POST') throw fail('Метод не поддерживается', 405);
     if (p === '/api/chat') {
-      const session = body.sessionId || req.headers['x-session-id'] ? sessionFrom(body) : null;
+      const session = Object.hasOwn(body, 'sessionId') || req.headers['x-session-id'] !== undefined ? sessionFrom(body) : null;
       if (!session) {
         // Совместимый stateless-вызов: нет общих знаний, журналов и ручного расчёта.
         sendJson(res, 200, await chatReply(body, cfg));

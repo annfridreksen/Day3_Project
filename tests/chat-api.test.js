@@ -82,6 +82,7 @@ test('локальная Ollama без ключа: реальный запрос
   const status = await (await fetch(base + '/api/status')).json();
   assert.equal(status.apiConfigured, true);
   assert.equal(status.localEndpoint, true);
+  assert.match(status.note, /Доступность не проверена/);
   for (const host of ['http://localhost:11434/v1', 'http://127.0.0.1:11434/v1', 'http://[::1]:11434/v1']) {
     assert.equal(makeConfig({ baseUrl: host, apiKey: '', stub: false }).stub, false);
   }
@@ -116,6 +117,20 @@ test('история не дублирует текущий вопрос и со
   assert.deepEqual(normalizeHistory([{ role: 'user', text: 'один' }, { role: 'assistant', text: 'ответ' },
     { role: 'user', text: 'два' }], 'два').map((item) => item.content), ['один', 'ответ']);
   assert.equal(normalizeHistory(Array.from({ length: 20 }, (_, i) => ({ role: 'user', text: String(i) })), 'новый').length, 8);
+});
+
+test('ФИО и группа не добавляются автоматически в запрос модели даже при заметке студента', async (t) => {
+  const { request } = await appFor(t);
+  const studentName = 'ПРИВАТНОЕ_ФИО_СОКОЛОВА_АННА_765';
+  const group = 'ПРИВАТНАЯ_ГРУППА_ИУ4_876';
+  const s = (await request('/api/sessions', { studentName, group })).data.session;
+  const note = await request('/api/knowledge', { sessionId: s.id, title: 'Проверка источника', text: 'Нормированная мощность — квадрат нормированной амплитуды.', source: 'Конспект лекции 1' });
+  assert.equal(note.data.item.addedBy, studentName, 'автор сохраняется в локальной записи');
+  await request('/api/chat', { sessionId: s.id, question: 'Объясните нормированную мощность.' });
+  const messages = JSON.stringify(lastRequest.body.messages);
+  assert.ok(messages.includes('Конспект лекции 1'));
+  assert.ok(!messages.includes(studentName), 'ФИО из карточки занятия не должно автоматически передаваться модели');
+  assert.ok(!messages.includes(group), 'группа из карточки занятия не должна автоматически передаваться модели');
 });
 
 test('недоступная модель даёт явно обозначенную справку, сохраняет происхождение и не раскрывает ключ', async (t) => {
